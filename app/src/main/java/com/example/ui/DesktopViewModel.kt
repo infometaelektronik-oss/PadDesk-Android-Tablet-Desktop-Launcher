@@ -30,6 +30,7 @@ import com.example.model.TerminalLine
 import com.example.model.TerminalMode
 import com.example.model.UndoAction
 import com.example.model.WindowSnapMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,6 +39,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
@@ -82,7 +84,7 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
         appendTerminalLine("Komut girmek için Android Shell veya Termux modunu seçin.", TerminalLine.Kind.SYSTEM)
 
         viewModelScope.launch {
-            val initial = prefs.settingsFlow.first()
+            val initial = runCatching { prefs.settingsFlow.first() }.getOrDefault(PersonalizationSettings())
             _uiState.update { it.copy(settings = initial) }
             refreshAll()
         }
@@ -146,20 +148,32 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
     fun refreshAll() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingApps = true) }
-            val apps = appRepo.loadSystemAndInstalledShortcuts()
-            val files = fileRepo.listDirectory(fileRepo.getDesktopDirectory()).map { entry ->
-                DesktopShortcut(
-                    id = "file_${entry.path}",
-                    originalLabel = entry.name,
-                    label = entry.name,
-                    target = ShortcutTarget.DesktopFile(entry.path, entry.isDirectory)
-                )
+            val apps = runCatching { appRepo.loadSystemAndInstalledShortcuts() }
+                .getOrDefault(_uiState.value.installedApps)
+            val files = runCatching {
+                withContext(Dispatchers.IO) {
+                    val desktopDir = fileRepo.getDesktopDirectory()
+                    fileRepo.listDirectory(desktopDir).map { entry ->
+                        DesktopShortcut(
+                            id = "file_${entry.path}",
+                            originalLabel = entry.name,
+                            label = entry.name,
+                            target = ShortcutTarget.DesktopFile(entry.path, entry.isDirectory)
+                        )
+                    }
+                }
+            }.getOrDefault(_uiState.value.desktopFiles)
+
+            val customUris = _uiState.value.settings.customAppIconUris.values.distinct()
+            customUris.forEach { uri ->
+                runCatching { appRepo.loadCustomIconBitmap(uri) }
             }
+
             _uiState.update { state ->
                 val merged = rebuildDesktopShortcuts(apps, files, state.settings)
                 state.copy(
-                    installedApps = apps,
-                    desktopFiles = files,
+                    installedApps = apps.distinctBy { it.id },
+                    desktopFiles = files.distinctBy { it.id },
                     desktopShortcuts = merged,
                     isLoadingApps = false
                 )
@@ -173,18 +187,20 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
         files: List<DesktopShortcut>,
         settings: PersonalizationSettings
     ): List<DesktopShortcut> {
-        val raw = (apps + files).map { sc ->
-            val customName = settings.customAppNames[sc.id]
-            val customColor = settings.customAppIconColors[sc.id]
-            val customUri = settings.customAppIconUris[sc.id]
-            val customBmp = customUri?.let { appRepo.loadCustomIconBitmap(it) }
-            sc.copy(
-                label = if (!customName.isNullOrBlank()) customName else sc.originalLabel,
-                customTintHex = customColor,
-                customIconUri = customUri,
-                appIcon = customBmp ?: sc.appIcon
-            )
-        }.filter { settings.showHiddenApps || it.id !in settings.hiddenShortcutIds }
+        val raw = (apps + files)
+            .distinctBy { it.id }
+            .map { sc ->
+                val customName = settings.customAppNames[sc.id]
+                val customColor = settings.customAppIconColors[sc.id]
+                val customUri = settings.customAppIconUris[sc.id]
+                val customBmp = customUri?.let { appRepo.getCachedCustomIconBitmap(it) }
+                sc.copy(
+                    label = if (!customName.isNullOrBlank()) customName else sc.originalLabel,
+                    customTintHex = customColor,
+                    customIconUri = customUri,
+                    appIcon = customBmp ?: sc.appIcon
+                )
+            }.filter { settings.showHiddenApps || it.id !in settings.hiddenShortcutIds }
 
         return when (settings.sortOrder) {
             SortOrder.NAME -> raw.sortedBy { it.label.lowercase() }
@@ -518,10 +534,21 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun applyIconUri(shortcutId: String, uriString: String?) {
-        updateSettings { s ->
-            val updated = s.customAppIconUris.toMutableMap()
-            if (uriString == null) updated.remove(shortcutId) else updated[shortcutId] = uriString
-            s.copy(customAppIconUris = updated)
+        if (uriString == null) {
+            updateSettings { s ->
+                val updated = s.customAppIconUris.toMutableMap()
+                updated.remove(shortcutId)
+                s.copy(customAppIconUris = updated)
+            }
+            return
+        }
+        viewModelScope.launch {
+            runCatching { appRepo.loadCustomIconBitmap(uriString) }
+            updateSettings { s ->
+                val updated = s.customAppIconUris.toMutableMap()
+                updated[shortcutId] = uriString
+                s.copy(customAppIconUris = updated)
+            }
         }
     }
 

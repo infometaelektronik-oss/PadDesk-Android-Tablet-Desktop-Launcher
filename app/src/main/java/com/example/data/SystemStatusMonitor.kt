@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
@@ -17,7 +18,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import java.net.Inet4Address
-import java.net.NetworkInterface
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -30,18 +30,30 @@ class SystemStatusMonitor(private val context: Context) {
     private val fmtDate = SimpleDateFormat("dd.MM.yyyy", Locale.getDefault())
     private val fmtDay = SimpleDateFormat("EEE", Locale.forLanguageTag("tr"))
 
+    private val stateLock = Any()
+
+    private fun formatTimeFields(date: Date): Array<String> = synchronized(stateLock) {
+        arrayOf(
+            fmt24.format(date),
+            fmt24Sec.format(date),
+            fmt12.format(date),
+            fmtDate.format(date),
+            fmtDay.format(date)
+        )
+    }
+
     fun observeStatus(
         refreshRateHz: Int,
         supportedRates: List<Int>,
         needSeconds: Boolean
     ): Flow<SystemStatus> = callbackFlow {
-        val nowDate = Date()
+        val t0 = formatTimeFields(Date())
         var current = SystemStatus(
-            time24 = fmt24.format(nowDate),
-            time24Sec = fmt24Sec.format(nowDate),
-            time12 = fmt12.format(nowDate),
-            dateText = fmtDate.format(nowDate),
-            dayShort = fmtDay.format(nowDate),
+            time24 = t0[0],
+            time24Sec = t0[1],
+            time12 = t0[2],
+            dateText = t0[3],
+            dayShort = t0[4],
             batteryPercent = readBatteryPercent(),
             isCharging = readIsCharging(),
             batteryTempC = readBatteryTempC(),
@@ -50,57 +62,71 @@ class SystemStatusMonitor(private val context: Context) {
             refreshRateHz = refreshRateHz,
             supportedRefreshRates = supportedRates
         )
+        fun updateAndEmit(transform: (SystemStatus) -> SystemStatus) {
+            val next = synchronized(stateLock) {
+                current = transform(current)
+                current
+            }
+            trySend(next)
+        }
         trySend(current)
 
         val batteryReceiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
                 if (intent == null) return
-                val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-                val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
-                val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
-                val tempRaw = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0)
-                val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
-                    status == BatteryManager.BATTERY_STATUS_FULL
-                val percent = if (level >= 0) ((level * 100f) / scale).toInt().coerceIn(0, 100) else current.batteryPercent
-                current = current.copy(
-                    batteryPercent = percent,
-                    isCharging = charging,
-                    batteryTempC = tempRaw / 10f
-                )
-                trySend(current)
+                runCatching {
+                    val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                    val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+                    val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                    val tempRaw = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0)
+                    val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                        status == BatteryManager.BATTERY_STATUS_FULL
+                    updateAndEmit { prev ->
+                        val percent = if (level >= 0) ((level * 100f) / scale).toInt().coerceIn(0, 100) else prev.batteryPercent
+                        prev.copy(
+                            batteryPercent = percent,
+                            isCharging = charging,
+                            batteryTempC = tempRaw / 10f
+                        )
+                    }
+                }
             }
         }
-        ContextCompat.registerReceiver(
-            context,
-            batteryReceiver,
-            IntentFilter(Intent.ACTION_BATTERY_CHANGED),
-            ContextCompat.RECEIVER_NOT_EXPORTED
-        )
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                batteryReceiver,
+                IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }
 
-        val connectivityManager = context.getSystemService(ConnectivityManager::class.java)
+        val connectivityManager = runCatching {
+            context.getSystemService(ConnectivityManager::class.java)
+        }.getOrNull()
         val networkCallback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                current = current.copy(
-                    networkType = readNetworkType(),
-                    ipAddress = readLocalIpAddress()
-                )
-                trySend(current)
+                updateAndEmit {
+                    it.copy(networkType = readNetworkType(), ipAddress = readLocalIpAddress())
+                }
             }
 
             override fun onLost(network: Network) {
-                current = current.copy(
-                    networkType = readNetworkType(),
-                    ipAddress = readLocalIpAddress()
-                )
-                trySend(current)
+                updateAndEmit {
+                    it.copy(networkType = readNetworkType(), ipAddress = readLocalIpAddress())
+                }
             }
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                current = current.copy(
-                    networkType = mapCapabilities(caps),
-                    ipAddress = readLocalIpAddress()
-                )
-                trySend(current)
+                updateAndEmit {
+                    it.copy(networkType = mapCapabilities(caps), ipAddress = readLocalIpAddress())
+                }
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                updateAndEmit {
+                    it.copy(ipAddress = extractIpv4(linkProperties))
+                }
             }
         }
         runCatching { connectivityManager?.registerDefaultNetworkCallback(networkCallback) }
@@ -114,15 +140,16 @@ class SystemStatusMonitor(private val context: Context) {
                     (60_000L - (now % 60_000L)).coerceAtLeast(1_000L)
                 }
                 delay(delayMs)
-                val date = Date()
-                current = current.copy(
-                    time24 = fmt24.format(date),
-                    time24Sec = fmt24Sec.format(date),
-                    time12 = fmt12.format(date),
-                    dateText = fmtDate.format(date),
-                    dayShort = fmtDay.format(date)
-                )
-                trySend(current)
+                val t = formatTimeFields(Date())
+                updateAndEmit {
+                    it.copy(
+                        time24 = t[0],
+                        time24Sec = t[1],
+                        time12 = t[2],
+                        dateText = t[3],
+                        dayShort = t[4]
+                    )
+                }
             }
         }
 
@@ -133,31 +160,31 @@ class SystemStatusMonitor(private val context: Context) {
         }
     }
 
-    private fun readBatteryPercent(): Int {
+    private fun readBatteryPercent(): Int = runCatching {
         val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
         val scale = (intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100).coerceAtLeast(1)
-        return if (level >= 0) ((level * 100f) / scale).toInt().coerceIn(0, 100) else 100
-    }
+        if (level >= 0) ((level * 100f) / scale).toInt().coerceIn(0, 100) else 100
+    }.getOrDefault(100)
 
-    private fun readIsCharging(): Boolean {
+    private fun readIsCharging(): Boolean = runCatching {
         val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
-        return status == BatteryManager.BATTERY_STATUS_CHARGING ||
+        status == BatteryManager.BATTERY_STATUS_CHARGING ||
             status == BatteryManager.BATTERY_STATUS_FULL
-    }
+    }.getOrDefault(false)
 
-    private fun readBatteryTempC(): Float {
+    private fun readBatteryTempC(): Float = runCatching {
         val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        return (intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10f
-    }
+        (intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10f
+    }.getOrDefault(0f)
 
-    private fun readNetworkType(): NetworkType {
-        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return NetworkType.OFFLINE
-        val active = cm.activeNetwork ?: return NetworkType.OFFLINE
-        val caps = cm.getNetworkCapabilities(active) ?: return NetworkType.OFFLINE
-        return mapCapabilities(caps)
-    }
+    private fun readNetworkType(): NetworkType = runCatching {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching NetworkType.OFFLINE
+        val active = cm.activeNetwork ?: return@runCatching NetworkType.OFFLINE
+        val caps = cm.getNetworkCapabilities(active) ?: return@runCatching NetworkType.OFFLINE
+        mapCapabilities(caps)
+    }.getOrDefault(NetworkType.OFFLINE)
 
     private fun mapCapabilities(caps: NetworkCapabilities): NetworkType = when {
         caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> NetworkType.WIFI
@@ -167,8 +194,15 @@ class SystemStatusMonitor(private val context: Context) {
     }
 
     private fun readLocalIpAddress(): String = runCatching {
-        NetworkInterface.getNetworkInterfaces().toList()
-            .flatMap { it.inetAddresses.toList() }
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching ""
+        val active = cm.activeNetwork ?: return@runCatching ""
+        val props = cm.getLinkProperties(active) ?: return@runCatching ""
+        extractIpv4(props)
+    }.getOrDefault("")
+
+    private fun extractIpv4(linkProperties: LinkProperties): String = runCatching {
+        linkProperties.linkAddresses
+            .mapNotNull { it.address }
             .firstOrNull { !it.isLoopbackAddress && it is Inet4Address }
             ?.hostAddress
             .orEmpty()

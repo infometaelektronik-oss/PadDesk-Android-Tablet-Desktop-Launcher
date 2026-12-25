@@ -37,19 +37,22 @@ class FileRepository(private val context: Context) {
         File(getRootDirectory(), "İndirilenler").apply { mkdirs() }
 
     suspend fun listDirectory(dir: File): List<FileEntry> = withContext(Dispatchers.IO) {
-        if (!dir.exists()) dir.mkdirs()
-        dir.listFiles()
-            ?.map { f ->
-                FileEntry(
-                    path = f.absolutePath,
-                    name = f.name,
-                    isDirectory = f.isDirectory,
-                    sizeBytes = if (f.isFile) f.length() else 0L,
-                    lastModified = f.lastModified()
-                )
-            }
-            ?.sortedWith(compareByDescending<FileEntry> { it.isDirectory }.thenBy { it.name.lowercase() })
-            ?: emptyList()
+        runCatching {
+            if (!dir.exists()) dir.mkdirs()
+            dir.listFiles()
+                ?.map { f ->
+                    FileEntry(
+                        path = f.absolutePath,
+                        name = f.name,
+                        isDirectory = f.isDirectory,
+                        sizeBytes = if (f.isFile) f.length() else 0L,
+                        lastModified = f.lastModified()
+                    )
+                }
+                ?.distinctBy { it.path }
+                ?.sortedWith(compareByDescending<FileEntry> { it.isDirectory }.thenBy { it.name.lowercase() })
+                ?: emptyList()
+        }.getOrDefault(emptyList())
     }
 
     suspend fun createFolder(parent: File, name: String): Result<File> = withContext(Dispatchers.IO) {

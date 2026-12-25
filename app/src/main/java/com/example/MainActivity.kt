@@ -63,9 +63,11 @@ class MainActivity : ComponentActivity() {
                         desktopViewModel.toast("Yenileme hızı hedefi: $actual Hz")
                     },
                     onSetWindowBrightness = { fraction ->
-                        val lp = window.attributes
-                        lp.screenBrightness = fraction.coerceIn(0.05f, 1.0f)
-                        window.attributes = lp
+                        runCatching {
+                            val lp = window.attributes
+                            lp.screenBrightness = fraction.coerceIn(0.05f, 1.0f)
+                            window.attributes = lp
+                        }
                     }
                 )
             }
@@ -84,56 +86,61 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun applyTopStatusBarVisibility(hidden: Boolean) {
-        val controller = WindowCompat.getInsetsController(window, window.decorView)
-        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        if (hidden) {
-            controller.hide(WindowInsetsCompat.Type.statusBars())
-        } else {
-            controller.show(WindowInsetsCompat.Type.statusBars())
+        runCatching {
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (hidden) {
+                controller.hide(WindowInsetsCompat.Type.statusBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.statusBars())
+            }
         }
     }
 
     private fun applyOrientationMode(mode: ScreenRotationMode) {
-        requestedOrientation = when (mode) {
-            ScreenRotationMode.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            ScreenRotationMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-            ScreenRotationMode.REVERSE_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
-            ScreenRotationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        runCatching {
+            requestedOrientation = when (mode) {
+                ScreenRotationMode.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                ScreenRotationMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                ScreenRotationMode.REVERSE_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+                ScreenRotationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
         }
     }
 
-    private fun getSupportedRefreshRates(): List<Int> {
+    private fun getSupportedRefreshRates(): List<Int> = runCatching {
         val display = getSystemService(DisplayManager::class.java)
-            ?.getDisplay(Display.DEFAULT_DISPLAY) ?: return listOf(60)
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            ?.getDisplay(Display.DEFAULT_DISPLAY) ?: return@runCatching listOf(60)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             display.supportedModes
                 .map { it.refreshRate.toInt() }
+                .filter { it > 0 }
                 .distinct()
                 .sortedDescending()
                 .ifEmpty { listOf(60) }
         } else {
             listOf(display.refreshRate.toInt().coerceAtLeast(60))
         }
-    }
+    }.getOrDefault(listOf(60))
 
-    private fun applyTargetRefreshRate(targetHz: Int): Int {
+    private fun applyTargetRefreshRate(targetHz: Int): Int = runCatching {
         val display = getSystemService(DisplayManager::class.java)
-            ?.getDisplay(Display.DEFAULT_DISPLAY) ?: return 60
+            ?.getDisplay(Display.DEFAULT_DISPLAY) ?: return@runCatching 60
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             val bestMode = display.supportedModes.minByOrNull { kotlin.math.abs(it.refreshRate - targetHz) }
             if (bestMode != null) {
                 val attrs = window.attributes
                 attrs.preferredDisplayModeId = bestMode.modeId
                 window.attributes = attrs
-                return bestMode.refreshRate.toInt()
+                return@runCatching bestMode.refreshRate.toInt().coerceAtLeast(60)
             }
         }
-        return display.refreshRate.toInt().coerceAtLeast(60)
-    }
+        display.refreshRate.toInt().coerceAtLeast(60)
+    }.getOrDefault(60)
 
-    private fun currentRefreshRateHz(): Int {
+    private fun currentRefreshRateHz(): Int = runCatching {
         val display = getSystemService(DisplayManager::class.java)
-            ?.getDisplay(Display.DEFAULT_DISPLAY) ?: return 60
-        return display.refreshRate.toInt().coerceAtLeast(60)
-    }
+            ?.getDisplay(Display.DEFAULT_DISPLAY) ?: return@runCatching 60
+        display.refreshRate.toInt().coerceAtLeast(60)
+    }.getOrDefault(60)
 }

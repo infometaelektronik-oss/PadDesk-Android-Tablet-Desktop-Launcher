@@ -119,7 +119,7 @@ fun DesktopGrid(
                 verticalArrangement = Arrangement.spacedBy(spacing),
                 modifier = Modifier.fillMaxSize().testTag("desktop_shortcut_grid")
             ) {
-                items(items = shortcuts, key = { it.id }) { shortcut ->
+                items(items = shortcuts.distinctBy { it.id }, key = { it.id }) { shortcut ->
                     DesktopShortcutTile(
                         shortcut = shortcut,
                         isSelected = shortcut.id == selectedShortcutId,

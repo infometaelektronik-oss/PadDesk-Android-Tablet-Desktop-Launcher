@@ -125,7 +125,10 @@ fun TaskManagerWindow(
             }
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize()) {
-                items(telemetry.processes, key = { "${it.packageName}_${it.pid}" }) { proc ->
+                items(
+                    items = telemetry.processes.distinctBy { "${it.packageName}_${it.pid}" },
+                    key = { "${it.packageName}_${it.pid}" }
+                ) { proc ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

@@ -21,15 +21,16 @@ import com.example.model.SystemToolType
 import com.example.model.WindowSnapMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 class AppInfoRepository(private val context: Context) {
 
-    private val iconCache = mutableMapOf<String, ImageBitmap>()
-    private val customIconCache = mutableMapOf<String, ImageBitmap>()
+    private val iconCache = ConcurrentHashMap<String, ImageBitmap>()
+    private val customIconCache = ConcurrentHashMap<String, ImageBitmap>()
 
     suspend fun loadSystemAndInstalledShortcuts(): List<DesktopShortcut> = withContext(Dispatchers.IO) {
         val systemShortcuts = SystemToolType.entries.map { tool ->
-            val label = context.getString(tool.labelRes)
+            val label = runCatching { context.getString(tool.labelRes) }.getOrDefault(tool.name)
             DesktopShortcut(
                 id = tool.id,
                 originalLabel = label,
@@ -40,46 +41,56 @@ class AppInfoRepository(private val context: Context) {
 
         val pm = context.packageManager
         val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pm.queryIntentActivities(mainIntent, PackageManager.ResolveInfoFlags.of(0L))
-        } else {
-            @Suppress("DEPRECATION")
-            pm.queryIntentActivities(mainIntent, 0)
-        }
+        val resolved = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(mainIntent, PackageManager.ResolveInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(mainIntent, 0)
+            }
+        }.getOrDefault(emptyList())
 
         val ownPackage = context.packageName
         val appShortcuts = resolved
             .asSequence()
-            .filter { it.activityInfo.packageName != ownPackage }
+            .filter { it.activityInfo != null && it.activityInfo.packageName != ownPackage }
             .distinctBy { "${it.activityInfo.packageName}/${it.activityInfo.name}" }
-            .map { info ->
-                val pkg = info.activityInfo.packageName
-                val act = info.activityInfo.name
-                val key = "$pkg/$act"
-                val label = info.loadLabel(pm).toString().ifBlank { pkg }
-                val icon = iconCache.getOrPut(key) {
-                    drawableToCompactImageBitmap(info.loadIcon(pm), ICON_SIZE_PX)
-                }
-                DesktopShortcut(
-                    id = "app_$pkg",
-                    originalLabel = label,
-                    label = label,
-                    target = ShortcutTarget.AndroidApp(packageName = pkg, activityName = act),
-                    appIcon = icon
-                )
+            .mapNotNull { info ->
+                runCatching {
+                    val pkg = info.activityInfo.packageName ?: return@runCatching null
+                    val act = info.activityInfo.name ?: return@runCatching null
+                    val key = "$pkg/$act"
+                    val label = runCatching { info.loadLabel(pm)?.toString() }
+                        .getOrNull()
+                        ?.ifBlank { pkg }
+                        ?: pkg
+                    val icon = iconCache[key] ?: runCatching {
+                        val drawable = info.loadIcon(pm)
+                        if (drawable != null) drawableToCompactImageBitmap(drawable, ICON_SIZE_PX) else null
+                    }.getOrNull()?.also { iconCache[key] = it }
+                    DesktopShortcut(
+                        id = "app_$pkg/$act",
+                        originalLabel = label,
+                        label = label,
+                        target = ShortcutTarget.AndroidApp(packageName = pkg, activityName = act),
+                        appIcon = icon
+                    )
+                }.getOrNull()
             }
             .sortedBy { it.label.lowercase() }
             .toList()
 
-        systemShortcuts + appShortcuts
+        (systemShortcuts + appShortcuts).distinctBy { it.id }
     }
 
-    fun loadCustomIconBitmap(uriString: String): ImageBitmap? {
-        customIconCache[uriString]?.let { return it }
-        return runCatching {
+    fun getCachedCustomIconBitmap(uriString: String): ImageBitmap? = customIconCache[uriString]
+
+    suspend fun loadCustomIconBitmap(uriString: String): ImageBitmap? = withContext(Dispatchers.IO) {
+        customIconCache[uriString]?.let { return@withContext it }
+        runCatching {
             val uri = Uri.parse(uriString)
             context.contentResolver.openInputStream(uri)?.use { stream ->
-                val raw = BitmapFactory.decodeStream(stream) ?: return null
+                val raw = BitmapFactory.decodeStream(stream) ?: return@use null
                 val scaled = Bitmap.createScaledBitmap(raw, ICON_SIZE_PX, ICON_SIZE_PX, true)
                 if (scaled != raw) raw.recycle()
                 scaled.asImageBitmap().also { customIconCache[uriString] = it }
@@ -201,10 +212,12 @@ class AppInfoRepository(private val context: Context) {
     }
 
     private fun drawableToCompactImageBitmap(drawable: Drawable, sizePx: Int): ImageBitmap {
-        val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val safeSize = sizePx.coerceIn(24, 192)
+        val target = runCatching { drawable.constantState?.newDrawable()?.mutate() }.getOrNull() ?: drawable
+        val bitmap = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        drawable.setBounds(0, 0, sizePx, sizePx)
-        drawable.draw(canvas)
+        target.setBounds(0, 0, safeSize, safeSize)
+        target.draw(canvas)
         return bitmap.asImageBitmap()
     }
 

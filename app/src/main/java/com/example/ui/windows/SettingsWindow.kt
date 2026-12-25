@@ -99,7 +99,7 @@ fun SettingsWindow(
         Spacer(modifier = Modifier.height(8.dp))
 
         LazyColumn(modifier = Modifier.weight(1f)) {
-            items(apps, key = { it.id }) { app ->
+            items(apps.distinctBy { it.id }, key = { it.id }) { app ->
                 val pkg = (app.target as ShortcutTarget.AndroidApp).packageName
                 val isFreeform = pkg in settings.freeformAppPackages
                 val snap = settings.appSnapModes[pkg] ?: WindowSnapMode.FREE

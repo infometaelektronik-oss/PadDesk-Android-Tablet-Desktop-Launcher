@@ -92,12 +92,12 @@ class TelemetryMonitor(private val context: Context) {
     private fun readProcesses(am: ActivityManager?, shizukuGranted: Boolean): List<ProcessInfoItem> {
         val pm = context.packageManager
         val list = mutableListOf<ProcessInfoItem>()
-        val running = am?.runningAppProcesses.orEmpty()
+        val running = runCatching { am?.runningAppProcesses.orEmpty() }.getOrDefault(emptyList())
         running.forEach { proc ->
-            val pkg = proc.pkgList?.firstOrNull() ?: proc.processName
+            val pkg = proc.pkgList?.firstOrNull() ?: proc.processName ?: return@forEach
             val label = runCatching {
                 pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
-            }.getOrDefault(proc.processName)
+            }.getOrDefault(proc.processName ?: pkg)
             val memMb = runCatching {
                 val mi = am?.getProcessMemoryInfo(intArrayOf(proc.pid))
                 ((mi?.firstOrNull()?.totalPss ?: 0) / 1024f)
@@ -119,7 +119,9 @@ class TelemetryMonitor(private val context: Context) {
         if (shizukuGranted && list.size <= 2) {
             // Note: callers may also run `ps` in Terminal for deeper process inspection
         }
-        return list.sortedByDescending { it.memoryMb }
+        return list
+            .distinctBy { "${it.packageName}_${it.pid}" }
+            .sortedByDescending { it.memoryMb }
     }
 
     suspend fun killApp(packageName: String): String {
@@ -129,7 +131,7 @@ class TelemetryMonitor(private val context: Context) {
             if (res.exitCode == 0) return "$packageName zorla durduruldu (Shizuku)."
         }
         val am = context.getSystemService(ActivityManager::class.java)
-        am?.killBackgroundProcesses(packageName)
+        runCatching { am?.killBackgroundProcesses(packageName) }
         return "$packageName için arka plan sonlandırma istendi."
     }
 

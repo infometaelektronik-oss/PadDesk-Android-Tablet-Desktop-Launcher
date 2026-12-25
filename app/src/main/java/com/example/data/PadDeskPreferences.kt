@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -20,7 +21,9 @@ import com.example.model.ScreenRotationMode
 import com.example.model.SortOrder
 import com.example.model.WindowSnapMode
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import java.io.IOException
 
 private val Context.padDeskDataStore: DataStore<Preferences> by preferencesDataStore(name = "paddesk_prefs")
 
@@ -54,7 +57,11 @@ class PadDeskPreferences(private val context: Context) {
         val SHOW_HIDDEN = booleanPreferencesKey("show_hidden_apps")
     }
 
-    val settingsFlow: Flow<PersonalizationSettings> = context.padDeskDataStore.data.map { prefs ->
+    val settingsFlow: Flow<PersonalizationSettings> = context.padDeskDataStore.data
+        .catch { err ->
+            if (err is IOException) emit(emptyPreferences()) else throw err
+        }
+        .map { prefs ->
         PersonalizationSettings(
             themePreset = PadDeskThemePreset.entries.firstOrNull { it.id == prefs[Keys.THEME] }
                 ?: PadDeskThemePreset.PADDESK_NEON,

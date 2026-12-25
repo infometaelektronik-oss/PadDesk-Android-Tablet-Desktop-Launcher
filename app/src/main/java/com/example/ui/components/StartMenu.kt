@@ -397,7 +397,7 @@ private fun StartHomePane(
         }
         Spacer(modifier = Modifier.height(6.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            items(recentApps, key = { it.id }) { app ->
+            items(recentApps.distinctBy { it.id }, key = { it.id }) { app ->
                 StartAppItemRow(app = app, onClick = { onLaunchApp(app) }, onContextMenu = { _, _ -> })
             }
         }
@@ -418,7 +418,7 @@ private fun StartAppsListPane(
         return
     }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        items(apps, key = { it.id }) { app ->
+        items(apps.distinctBy { it.id }, key = { it.id }) { app ->
             StartAppItemRow(
                 app = app,
                 onClick = { onLaunchApp(app) },
