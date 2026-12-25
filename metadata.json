@@ -1,0 +1,6 @@
+{
+  "name": "PadDesk",
+  "description": "Xiaomi Mi Pad 6 için 144 Hz akıcı, hafif ve Windows tarzı native Android masaüstü başlatıcısı.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

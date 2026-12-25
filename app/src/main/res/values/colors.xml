@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="desktop_bg">#0A111B</color>
+    <color name="taskbar_bg">#0E1622</color>
+    <color name="paddesk_blue">#0078FF</color>
+</resources>

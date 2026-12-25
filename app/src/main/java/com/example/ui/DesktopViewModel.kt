@@ -1,0 +1,806 @@
+package com.example.ui
+
+import android.app.Application
+import android.content.pm.PackageManager
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.AppInfoRepository
+import com.example.data.FileRepository
+import com.example.data.PadDeskPreferences
+import com.example.data.ShizukuBridge
+import com.example.data.SystemStatusMonitor
+import com.example.data.TelemetryMonitor
+import com.example.data.TermuxBridge
+import com.example.data.TermuxEventBus
+import com.example.model.ClipboardPayload
+import com.example.model.ClockStylePreset
+import com.example.model.ContextMenuState
+import com.example.model.ControlPanelCategory
+import com.example.model.DesktopShortcut
+import com.example.model.DesktopUiState
+import com.example.model.DesktopWindow
+import com.example.model.NewItemType
+import com.example.model.PersonalizationSettings
+import com.example.model.ShortcutTarget
+import com.example.model.SortOrder
+import com.example.model.StartMenuTab
+import com.example.model.SystemToolType
+import com.example.model.TaskbarItem
+import com.example.model.TerminalLine
+import com.example.model.TerminalMode
+import com.example.model.UndoAction
+import com.example.model.WindowSnapMode
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import rikka.shizuku.Shizuku
+import java.io.File
+import java.util.concurrent.atomic.AtomicLong
+
+class DesktopViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val appRepo = AppInfoRepository(application)
+    val fileRepo = FileRepository(application)
+    private val prefs = PadDeskPreferences(application)
+    private val statusMonitor = SystemStatusMonitor(application)
+    private val telemetryMonitor = TelemetryMonitor(application)
+
+    private val _uiState = MutableStateFlow(DesktopUiState())
+    val uiState: StateFlow<DesktopUiState> = _uiState.asStateFlow()
+
+    private val lineSeq = AtomicLong(1L)
+    private val undoStack = ArrayDeque<UndoAction>()
+    private var statusJob: Job? = null
+    private var telemetryJob: Job? = null
+    private var msgJob: Job? = null
+    private var zCounter = 10
+    private var lastRefreshHz = 60
+    private var lastSupportedRates: List<Int> = listOf(60)
+    private var lastNeedSeconds = false
+
+    private val shizukuPermListener = Shizuku.OnRequestPermissionResultListener { reqCode, grantResult ->
+        if (reqCode == ShizukuBridge.REQUEST_CODE_SHIZUKU) {
+            val granted = grantResult == PackageManager.PERMISSION_GRANTED
+            _uiState.update {
+                it.copy(
+                    shizukuAvailable = ShizukuBridge.isBinderAvailable(),
+                    shizukuPermissionGranted = granted
+                )
+            }
+            toast(if (granted) "Shizuku izni verildi." else "Shizuku izni reddedildi.")
+        }
+    }
+
+    init {
+        runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermListener) }
+        appendTerminalLine("PadDesk Komut Penceresi v1.0 · Mi Pad 6", TerminalLine.Kind.SYSTEM)
+        appendTerminalLine("Komut girmek için Android Shell veya Termux modunu seçin.", TerminalLine.Kind.SYSTEM)
+
+        viewModelScope.launch {
+            val initial = prefs.settingsFlow.first()
+            _uiState.update { it.copy(settings = initial) }
+            refreshAll()
+        }
+
+        viewModelScope.launch {
+            TermuxEventBus.results.collect { res ->
+                if (res.stdout.isNotBlank()) appendTerminalLine(res.stdout.trimEnd(), TerminalLine.Kind.OUTPUT)
+                if (res.stderr.isNotBlank()) appendTerminalLine(res.stderr.trimEnd(), TerminalLine.Kind.ERROR)
+                if (res.errorCode != 0 && !res.errorMessage.isNullOrBlank()) {
+                    appendTerminalLine("Termux hata [${res.errorCode}]: ${res.errorMessage}", TerminalLine.Kind.ERROR)
+                }
+                appendTerminalLine("[Termux çıkış kodu: ${res.exitCode}]", TerminalLine.Kind.SYSTEM)
+                _uiState.update { it.copy(isTerminalRunning = false) }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermListener) }
+        telemetryJob?.cancel()
+        statusJob?.cancel()
+        super.onCleared()
+    }
+
+    fun startMonitoring(refreshRateHz: Int, supportedRates: List<Int>) {
+        lastRefreshHz = refreshRateHz
+        lastSupportedRates = supportedRates
+        restartStatusMonitor(needSeconds = _uiState.value.settings.clockStyle == ClockStylePreset.DIGITAL_SECONDS)
+        refreshIntegrationsStatus()
+        updateTelemetryPollingState()
+    }
+
+    fun stopMonitoring() {
+        statusJob?.cancel()
+        statusJob = null
+        telemetryJob?.cancel()
+        telemetryJob = null
+    }
+
+    private fun restartStatusMonitor(needSeconds: Boolean) {
+        if (statusJob != null && lastNeedSeconds == needSeconds) return
+        lastNeedSeconds = needSeconds
+        statusJob?.cancel()
+        statusJob = viewModelScope.launch {
+            statusMonitor.observeStatus(lastRefreshHz, lastSupportedRates, needSeconds).collect { s ->
+                _uiState.update { it.copy(systemStatus = s) }
+            }
+        }
+    }
+
+    fun refreshIntegrationsStatus() {
+        _uiState.update {
+            it.copy(
+                shizukuAvailable = ShizukuBridge.isBinderAvailable(),
+                shizukuPermissionGranted = ShizukuBridge.hasPermission(),
+                termuxInstalled = TermuxBridge.isInstalled(getApplication())
+            )
+        }
+    }
+
+    fun refreshAll() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingApps = true) }
+            val apps = appRepo.loadSystemAndInstalledShortcuts()
+            val files = fileRepo.listDirectory(fileRepo.getDesktopDirectory()).map { entry ->
+                DesktopShortcut(
+                    id = "file_${entry.path}",
+                    originalLabel = entry.name,
+                    label = entry.name,
+                    target = ShortcutTarget.DesktopFile(entry.path, entry.isDirectory)
+                )
+            }
+            _uiState.update { state ->
+                val merged = rebuildDesktopShortcuts(apps, files, state.settings)
+                state.copy(
+                    installedApps = apps,
+                    desktopFiles = files,
+                    desktopShortcuts = merged,
+                    isLoadingApps = false
+                )
+            }
+            refreshIntegrationsStatus()
+        }
+    }
+
+    private fun rebuildDesktopShortcuts(
+        apps: List<DesktopShortcut>,
+        files: List<DesktopShortcut>,
+        settings: PersonalizationSettings
+    ): List<DesktopShortcut> {
+        val raw = (apps + files).map { sc ->
+            val customName = settings.customAppNames[sc.id]
+            val customColor = settings.customAppIconColors[sc.id]
+            val customUri = settings.customAppIconUris[sc.id]
+            val customBmp = customUri?.let { appRepo.loadCustomIconBitmap(it) }
+            sc.copy(
+                label = if (!customName.isNullOrBlank()) customName else sc.originalLabel,
+                customTintHex = customColor,
+                customIconUri = customUri,
+                appIcon = customBmp ?: sc.appIcon
+            )
+        }.filter { settings.showHiddenApps || it.id !in settings.hiddenShortcutIds }
+
+        return when (settings.sortOrder) {
+            SortOrder.NAME -> raw.sortedBy { it.label.lowercase() }
+            SortOrder.TYPE -> raw.sortedWith(
+                compareBy<DesktopShortcut> {
+                    when (it.target) {
+                        is ShortcutTarget.SystemTool -> 0
+                        is ShortcutTarget.DesktopFile -> 1
+                        is ShortcutTarget.AndroidApp -> 2
+                    }
+                }.thenBy { it.label.lowercase() }
+            )
+            SortOrder.CUSTOM -> {
+                val orderMap = settings.customShortcutOrder.withIndex().associate { it.value to it.index }
+                raw.sortedWith(
+                    compareBy<DesktopShortcut> { orderMap[it.id] ?: Int.MAX_VALUE }
+                        .thenBy { it.label.lowercase() }
+                )
+            }
+        }
+    }
+
+    fun updateSettings(transform: (PersonalizationSettings) -> PersonalizationSettings) {
+        val current = _uiState.value.settings
+        val updated = transform(current)
+        _uiState.update { state ->
+            state.copy(
+                settings = updated,
+                desktopShortcuts = rebuildDesktopShortcuts(state.installedApps, state.desktopFiles, updated)
+            )
+        }
+        if (updated.clockStyle != current.clockStyle) {
+            restartStatusMonitor(needSeconds = updated.clockStyle == ClockStylePreset.DIGITAL_SECONDS)
+        }
+        viewModelScope.launch { prefs.save(updated) }
+    }
+
+    fun applySystemClockBlacklist(hide: Boolean) {
+        viewModelScope.launch {
+            if (!ShizukuBridge.hasPermission()) {
+                toast("Sistem saati için Shizuku izni gerekli. Uygulama içi gizleme aktif.")
+                return@launch
+            }
+            val res = ShizukuBridge.setClockHiddenInStatusBar(hide)
+            if (res.exitCode == 0) {
+                updateSettings { it.copy(hideSystemClockViaBlacklist = hide) }
+                toast(if (hide) "Üst sistem saati gizlendi." else "Üst sistem saati geri getirildi.")
+            } else {
+                toast("Ayar uygulanamadı: ${res.stderr.ifBlank { "Hata ${res.exitCode}" }}")
+            }
+        }
+    }
+
+    fun requestShizukuPermission() {
+        val started = ShizukuBridge.requestPermission()
+        if (!started) {
+            toast("Shizuku çalışmıyor. Kurulum rehberi için Komut Penceresi'ni açın.")
+        }
+    }
+
+    // ---- Desktop / Start / Action Center / Context Menu ----
+
+    fun toggleStartMenu(tab: StartMenuTab = StartMenuTab.HOME) {
+        _uiState.update {
+            val opening = !it.isStartMenuOpen || it.startMenuTab != tab
+            it.copy(
+                isStartMenuOpen = opening,
+                startMenuTab = if (opening) tab else StartMenuTab.HOME,
+                isActionCenterOpen = false,
+                contextMenu = null,
+                selectedShortcutId = null
+            )
+        }
+    }
+
+    fun setStartMenuTab(tab: StartMenuTab) {
+        _uiState.update { it.copy(startMenuTab = tab) }
+    }
+
+    fun setStartSearchQuery(query: String) {
+        _uiState.update { it.copy(startSearchQuery = query) }
+    }
+
+    fun dismissOverlays() {
+        _uiState.update {
+            it.copy(
+                isStartMenuOpen = false,
+                isActionCenterOpen = false,
+                contextMenu = null,
+                selectedShortcutId = null
+            )
+        }
+    }
+
+    fun toggleActionCenter() {
+        _uiState.update {
+            it.copy(
+                isActionCenterOpen = !it.isActionCenterOpen,
+                isStartMenuOpen = false,
+                contextMenu = null
+            )
+        }
+    }
+
+    fun toggleAeroPeek() {
+        _uiState.update { it.copy(isAeroPeekActive = !it.isAeroPeekActive) }
+    }
+
+    fun showContextMenu(xPx: Float, yPx: Float, target: DesktopShortcut?) {
+        _uiState.update {
+            it.copy(
+                contextMenu = ContextMenuState(xPx, yPx, target),
+                selectedShortcutId = target?.id,
+                isStartMenuOpen = false,
+                isActionCenterOpen = false
+            )
+        }
+    }
+
+    fun dismissContextMenu() {
+        _uiState.update { it.copy(contextMenu = null) }
+    }
+
+    // ---- Shortcuts & App Launching ----
+
+    fun openShortcut(
+        shortcut: DesktopShortcut,
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+        forceFreeform: Boolean? = null
+    ) {
+        _uiState.update {
+            it.copy(
+                selectedShortcutId = shortcut.id,
+                isStartMenuOpen = false,
+                contextMenu = null,
+                isAeroPeekActive = false
+            )
+        }
+        when (val target = shortcut.target) {
+            is ShortcutTarget.SystemTool -> openSystemWindow(target.tool)
+            is ShortcutTarget.DesktopFile -> {
+                val f = File(target.path)
+                if (f.isDirectory) {
+                    openSystemWindow(SystemToolType.DOCUMENTS)
+                } else {
+                    if (!fileRepo.openWithSystem(f)) toast("${shortcut.label} açılamadı.")
+                }
+            }
+            is ShortcutTarget.AndroidApp -> {
+                val settings = _uiState.value.settings
+                val useFreeform = forceFreeform ?: settings.freeformAppPackages.contains(target.packageName)
+                val snapMode = settings.appSnapModes[target.packageName] ?: WindowSnapMode.FREE
+                viewModelScope.launch {
+                    val ok = appRepo.launchAndroidApp(
+                        packageName = target.packageName,
+                        activityName = target.activityName,
+                        useFreeform = useFreeform,
+                        snapMode = snapMode,
+                        screenWidthPx = screenWidthPx,
+                        screenHeightPx = screenHeightPx
+                    )
+                    if (!ok) toast("${shortcut.label} başlatılamadı.")
+                }
+            }
+        }
+    }
+
+    fun openAppInTerminal(shortcut: DesktopShortcut) {
+        val pkg = (shortcut.target as? ShortcutTarget.AndroidApp)?.packageName ?: return
+        val cmd = "dumpsys package $pkg | head -n 25"
+        openSystemWindow(SystemToolType.TERMINAL, initialTerminalCommand = cmd)
+    }
+
+    fun moveShortcutOffset(shortcutId: String, newX: Float, newY: Float) {
+        updateSettings { s ->
+            val updated = s.desktopCustomOffsets.toMutableMap()
+            updated[shortcutId] = newX to newY
+            s.copy(desktopCustomOffsets = updated, autoAlignIcons = false)
+        }
+    }
+
+    fun moveShortcutOrder(fromId: String, toId: String) {
+        if (fromId == toId) return
+        val ids = _uiState.value.desktopShortcuts.map { it.id }.toMutableList()
+        val fromIdx = ids.indexOf(fromId)
+        val toIdx = ids.indexOf(toId)
+        if (fromIdx < 0 || toIdx < 0) return
+        val moved = ids.removeAt(fromIdx)
+        ids.add(toIdx, moved)
+        updateSettings { it.copy(sortOrder = SortOrder.CUSTOM, customShortcutOrder = ids) }
+    }
+
+    // ---- Clipboard / Undo / Create New Items / Rename / Icon Edit ----
+
+    fun copyShortcut(shortcut: DesktopShortcut, isCut: Boolean = false) {
+        val filePath = (shortcut.target as? ShortcutTarget.DesktopFile)?.path
+        _uiState.update {
+            it.copy(
+                clipboard = ClipboardPayload(shortcut.label, shortcut, filePath, isCut),
+                contextMenu = null
+            )
+        }
+        toast(if (isCut) "'${shortcut.label}' kesildi." else "'${shortcut.label}' kopyalandı.")
+    }
+
+    fun pasteClipboard() {
+        val clip = _uiState.value.clipboard ?: run {
+            toast("Panoda öğe yok.")
+            return
+        }
+        _uiState.update { it.copy(contextMenu = null) }
+        val filePath = clip.filePath
+        if (filePath != null) {
+            viewModelScope.launch {
+                val src = File(filePath)
+                if (src.exists()) {
+                    fileRepo.copyTo(src, fileRepo.getDesktopDirectory())
+                        .onSuccess {
+                            if (clip.isCut) fileRepo.delete(src)
+                            toast("'${clip.label}' yapıştırıldı.")
+                            refreshAll()
+                        }
+                        .onFailure { toast("Yapıştırılamadı: ${it.message}") }
+                }
+            }
+        } else if (clip.shortcut != null) {
+            val prevHidden = _uiState.value.settings.hiddenShortcutIds
+            if (clip.shortcut.id in prevHidden) {
+                updateSettings { it.copy(hiddenShortcutIds = it.hiddenShortcutIds - clip.shortcut.id) }
+                toast("'${clip.label}' masaüstüne geri eklendi.")
+            } else {
+                toast("'${clip.label}' kısayolu zaten masaüstünde.")
+            }
+        }
+    }
+
+    fun pushUndo(action: UndoAction) {
+        if (undoStack.size >= 15) undoStack.removeFirst()
+        undoStack.addLast(action)
+        _uiState.update { it.copy(canUndo = true) }
+    }
+
+    fun performUndo() {
+        val action = undoStack.removeLastOrNull() ?: return
+        action.restore()
+        _uiState.update { it.copy(canUndo = undoStack.isNotEmpty(), contextMenu = null) }
+        toast("Geri alındı: ${action.description}")
+    }
+
+    fun hideShortcut(shortcut: DesktopShortcut) {
+        val prev = _uiState.value.settings.hiddenShortcutIds
+        pushUndo(UndoAction("'${shortcut.label}' gizleme") {
+            updateSettings { it.copy(hiddenShortcutIds = prev) }
+        })
+        updateSettings { it.copy(hiddenShortcutIds = it.hiddenShortcutIds + shortcut.id) }
+        dismissContextMenu()
+        toast("'${shortcut.label}' masaüstünden gizlendi.")
+    }
+
+    fun openNewItemDialog(type: NewItemType) {
+        _uiState.update { it.copy(newItemDialogType = type, contextMenu = null) }
+    }
+
+    fun closeNewItemDialog() {
+        _uiState.update { it.copy(newItemDialogType = null) }
+    }
+
+    fun createDesktopItem(type: NewItemType, name: String) {
+        closeNewItemDialog()
+        viewModelScope.launch {
+            val desktop = fileRepo.getDesktopDirectory()
+            val result = when (type) {
+                NewItemType.FOLDER -> fileRepo.createFolder(desktop, name)
+                NewItemType.TEXT_FILE -> fileRepo.createTextFile(desktop, name, "")
+                NewItemType.ARCHIVE -> fileRepo.createZipArchive(desktop, name)
+                NewItemType.SHORTCUT -> fileRepo.createTextFile(desktop, "$name.lnk", "PadDesk Shortcut: $name")
+            }
+            result.onSuccess {
+                toast("'${it.name}' masaüstünde oluşturuldu.")
+                refreshAll()
+            }.onFailure { toast("Oluşturulamadı: ${it.message}") }
+        }
+    }
+
+    fun openRenameDialog(shortcut: DesktopShortcut) {
+        _uiState.update { it.copy(renameDialogTarget = shortcut, contextMenu = null) }
+    }
+
+    fun closeRenameDialog() {
+        _uiState.update { it.copy(renameDialogTarget = null) }
+    }
+
+    fun applyRename(shortcut: DesktopShortcut, newName: String) {
+        closeRenameDialog()
+        val trimmed = newName.trim()
+        if (trimmed.isBlank()) return
+        if (shortcut.target is ShortcutTarget.DesktopFile) {
+            viewModelScope.launch {
+                fileRepo.rename(File(shortcut.target.path), trimmed)
+                    .onSuccess {
+                        toast("Ad değiştirildi: ${it.name}")
+                        refreshAll()
+                    }
+                    .onFailure { toast("Yeniden adlandırılamadı.") }
+            }
+        } else {
+            val prevMap = _uiState.value.settings.customAppNames
+            pushUndo(UndoAction("Ad değişikliği") {
+                updateSettings { it.copy(customAppNames = prevMap) }
+            })
+            updateSettings { it.copy(customAppNames = it.customAppNames + (shortcut.id to trimmed)) }
+            toast("Yeni ad kaydedildi: $trimmed")
+        }
+    }
+
+    fun openIconEditDialog(shortcut: DesktopShortcut) {
+        _uiState.update { it.copy(iconEditDialogTarget = shortcut, contextMenu = null) }
+    }
+
+    fun closeIconEditDialog() {
+        _uiState.update { it.copy(iconEditDialogTarget = null) }
+    }
+
+    fun applyIconColor(shortcutId: String, colorHex: Long?) {
+        updateSettings { s ->
+            val updated = s.customAppIconColors.toMutableMap()
+            if (colorHex == null) updated.remove(shortcutId) else updated[shortcutId] = colorHex
+            s.copy(customAppIconColors = updated)
+        }
+    }
+
+    fun applyIconUri(shortcutId: String, uriString: String?) {
+        updateSettings { s ->
+            val updated = s.customAppIconUris.toMutableMap()
+            if (uriString == null) updated.remove(shortcutId) else updated[shortcutId] = uriString
+            s.copy(customAppIconUris = updated)
+        }
+    }
+
+    fun openWithAppDialog(shortcut: DesktopShortcut) {
+        _uiState.update { it.copy(withAppDialogTarget = shortcut, contextMenu = null) }
+    }
+
+    fun closeWithAppDialog() {
+        _uiState.update { it.copy(withAppDialogTarget = null) }
+    }
+
+    fun openAppInfo(pkg: String) = appRepo.openAppInfo(pkg)
+    fun uninstallApp(pkg: String) = appRepo.requestUninstall(pkg)
+    fun openInStore(pkg: String) = appRepo.openInStore(pkg)
+    fun shareApp(label: String, pkg: String) = appRepo.sharePackageText(label, pkg)
+
+    // ---- Internal Window System ----
+
+    fun openSystemWindow(
+        tool: SystemToolType,
+        initialCategory: ControlPanelCategory? = null,
+        initialTerminalCommand: String? = null
+    ) {
+        val title = getApplication<Application>().getString(tool.labelRes)
+        _uiState.update { state ->
+            val existing = state.openWindows.firstOrNull { it.tool == tool }
+            val nextZ = ++zCounter
+            val windows = if (existing != null) {
+                state.openWindows.map { w ->
+                    if (w.id == existing.id) {
+                        w.copy(
+                            isMinimized = false,
+                            zIndex = nextZ,
+                            initialCategory = initialCategory ?: w.initialCategory,
+                            initialTerminalCommand = initialTerminalCommand ?: w.initialTerminalCommand
+                        )
+                    } else w
+                }
+            } else {
+                val offset = (state.openWindows.size % 5) * 26f
+                state.openWindows + DesktopWindow(
+                    id = tool.id,
+                    title = title,
+                    tool = tool,
+                    xDp = 64f + offset,
+                    yDp = 28f + offset,
+                    widthDp = if (tool == SystemToolType.PERSONALIZE || tool == SystemToolType.CONTROL_PANEL) 720f else 660f,
+                    heightDp = 440f,
+                    zIndex = nextZ,
+                    initialCategory = initialCategory,
+                    initialTerminalCommand = initialTerminalCommand
+                )
+            }
+            state.copy(
+                openWindows = windows,
+                taskbarItems = syncTaskbarItems(windows),
+                isStartMenuOpen = false,
+                isActionCenterOpen = false,
+                contextMenu = null,
+                isAeroPeekActive = false
+            )
+        }
+        if (initialTerminalCommand != null) {
+            runTerminalCommand(initialTerminalCommand, TerminalMode.SHELL)
+        }
+        updateTelemetryPollingState()
+    }
+
+    fun focusWindow(windowId: String) {
+        _uiState.update { state ->
+            val nextZ = ++zCounter
+            val windows = state.openWindows.map { w ->
+                if (w.id == windowId) w.copy(zIndex = nextZ, isMinimized = false) else w
+            }
+            state.copy(
+                openWindows = windows,
+                taskbarItems = syncTaskbarItems(windows),
+                isStartMenuOpen = false,
+                isActionCenterOpen = false,
+                contextMenu = null
+            )
+        }
+        updateTelemetryPollingState()
+    }
+
+    fun minimizeWindow(windowId: String) {
+        _uiState.update { state ->
+            val windows = state.openWindows.map { w ->
+                if (w.id == windowId) w.copy(isMinimized = true) else w
+            }
+            state.copy(openWindows = windows, taskbarItems = syncTaskbarItems(windows))
+        }
+        updateTelemetryPollingState()
+    }
+
+    fun closeWindow(windowId: String) {
+        _uiState.update { state ->
+            val windows = state.openWindows.filterNot { it.id == windowId }
+            state.copy(openWindows = windows, taskbarItems = syncTaskbarItems(windows))
+        }
+        updateTelemetryPollingState()
+    }
+
+    fun setWindowSnap(windowId: String, snapMode: WindowSnapMode) {
+        _uiState.update { state ->
+            val nextZ = ++zCounter
+            val windows = state.openWindows.map { w ->
+                if (w.id == windowId) {
+                    val target = if (w.snapMode == snapMode && snapMode != WindowSnapMode.FREE) WindowSnapMode.FREE else snapMode
+                    w.copy(snapMode = target, isMinimized = false, zIndex = nextZ)
+                } else w
+            }
+            state.copy(openWindows = windows, taskbarItems = syncTaskbarItems(windows))
+        }
+    }
+
+    fun moveWindowBy(windowId: String, dxDp: Float, dyDp: Float, maxW: Float, maxH: Float) {
+        _uiState.update { state ->
+            val windows = state.openWindows.map { w ->
+                if (w.id == windowId && w.snapMode == WindowSnapMode.FREE) {
+                    val clampedX = (w.xDp + dxDp).coerceIn(-w.widthDp * 0.4f, (maxW - 80f).coerceAtLeast(0f))
+                    val clampedY = (w.yDp + dyDp).coerceIn(0f, (maxH - 48f).coerceAtLeast(0f))
+                    w.copy(xDp = clampedX, yDp = clampedY)
+                } else w
+            }
+            state.copy(openWindows = windows)
+        }
+    }
+
+    fun resizeWindowBy(windowId: String, dwDp: Float, dhDp: Float, maxW: Float, maxH: Float) {
+        _uiState.update { state ->
+            val windows = state.openWindows.map { w ->
+                if (w.id == windowId && w.snapMode == WindowSnapMode.FREE) {
+                    val newW = (w.widthDp + dwDp).coerceIn(300f, maxW.coerceAtLeast(320f))
+                    val newH = (w.heightDp + dhDp).coerceIn(220f, maxH.coerceAtLeast(240f))
+                    w.copy(widthDp = newW, heightDp = newH)
+                } else w
+            }
+            state.copy(openWindows = windows)
+        }
+    }
+
+    fun onTaskbarItemClick(itemId: String) {
+        val win = _uiState.value.openWindows.firstOrNull { it.id == itemId } ?: return
+        val topZ = _uiState.value.openWindows.filterNot { it.isMinimized }.maxOfOrNull { it.zIndex } ?: -1
+        if (win.isMinimized || win.zIndex != topZ) {
+            focusWindow(itemId)
+        } else {
+            minimizeWindow(itemId)
+        }
+    }
+
+    private fun syncTaskbarItems(windows: List<DesktopWindow>): List<TaskbarItem> {
+        val topZ = windows.filterNot { it.isMinimized }.maxOfOrNull { it.zIndex } ?: -1
+        return windows.map { w ->
+            TaskbarItem(
+                id = w.id,
+                label = w.title,
+                target = ShortcutTarget.SystemTool(w.tool),
+                isMinimized = w.isMinimized,
+                isFocused = !w.isMinimized && w.zIndex == topZ
+            )
+        }
+    }
+
+    // ---- Terminal (Shell + Shizuku + Termux) ----
+
+    fun setTerminalMode(mode: TerminalMode) {
+        _uiState.update { it.copy(terminalMode = mode) }
+    }
+
+    fun clearTerminal() {
+        _uiState.update { it.copy(terminalLines = emptyList()) }
+    }
+
+    fun runTerminalCommand(rawCommand: String, modeOverride: TerminalMode? = null) {
+        val cmd = rawCommand.trim()
+        if (cmd.isBlank()) return
+        if (cmd.equals("clear", ignoreCase = true) || cmd.equals("cls", ignoreCase = true)) {
+            clearTerminal()
+            return
+        }
+        val mode = modeOverride ?: _uiState.value.terminalMode
+        _uiState.update {
+            it.copy(
+                terminalHistory = (it.terminalHistory + cmd).takeLast(40),
+                isTerminalRunning = true
+            )
+        }
+        val prefix = if (mode == TerminalMode.TERMUX) "termux$" else if (ShizukuBridge.hasPermission()) "shizuku#" else "shell$"
+        appendTerminalLine("$prefix $cmd", TerminalLine.Kind.COMMAND)
+
+        if (mode == TerminalMode.TERMUX) {
+            if (!TermuxBridge.isInstalled(getApplication())) {
+                appendTerminalLine("Termux cihazda yüklü değil. 'Shizuku & Kurulum' sekmesindeki adımları izleyin.", TerminalLine.Kind.ERROR)
+                _uiState.update { it.copy(isTerminalRunning = false) }
+                return
+            }
+            TermuxBridge.executeInBackground(getApplication(), cmd)
+                .onFailure { err ->
+                    appendTerminalLine("Termux çağrısı başarısız: ${err.message}", TerminalLine.Kind.ERROR)
+                    _uiState.update { it.copy(isTerminalRunning = false) }
+                }
+        } else {
+            viewModelScope.launch {
+                val res = ShizukuBridge.runCommand(cmd)
+                if (res.stdout.isNotBlank()) appendTerminalLine(res.stdout, TerminalLine.Kind.OUTPUT)
+                if (res.stderr.isNotBlank()) appendTerminalLine(res.stderr, TerminalLine.Kind.ERROR)
+                if (res.stdout.isBlank() && res.stderr.isBlank()) {
+                    appendTerminalLine("[Çıkış kodu: ${res.exitCode} · ${if (res.usedShizuku) "Shizuku" else "Yerel"}]", TerminalLine.Kind.SYSTEM)
+                }
+                _uiState.update { it.copy(isTerminalRunning = false) }
+            }
+        }
+    }
+
+    private fun appendTerminalLine(text: String, kind: TerminalLine.Kind) {
+        _uiState.update { state ->
+            val lines = (state.terminalLines + TerminalLine(lineSeq.getAndIncrement(), text, kind)).takeLast(250)
+            state.copy(terminalLines = lines)
+        }
+    }
+
+    // ---- Task Manager Telemetry ----
+
+    private fun updateTelemetryPollingState() {
+        val active = _uiState.value.openWindows.any {
+            it.tool == SystemToolType.TASK_MANAGER && !it.isMinimized
+        }
+        if (active) {
+            if (telemetryJob == null || telemetryJob?.isActive != true) {
+                telemetryJob = viewModelScope.launch {
+                    while (true) {
+                        val snap = telemetryMonitor.sample(_uiState.value.shizukuPermissionGranted)
+                        _uiState.update { it.copy(telemetry = snap) }
+                        delay(1_200L)
+                    }
+                }
+            }
+        } else {
+            telemetryJob?.cancel()
+            telemetryJob = null
+        }
+    }
+
+    fun killProcess(packageName: String) {
+        viewModelScope.launch {
+            val msg = telemetryMonitor.killApp(packageName)
+            toast(msg)
+            val snap = telemetryMonitor.sample(_uiState.value.shizukuPermissionGranted)
+            _uiState.update { it.copy(telemetry = snap) }
+        }
+    }
+
+    // ---- Power Options ----
+
+    fun runPowerAction(action: String) {
+        dismissOverlays()
+        if (action == "reload") {
+            refreshAll()
+            toast("Masaüstü yenilendi.")
+            return
+        }
+        viewModelScope.launch {
+            if (ShizukuBridge.hasPermission()) {
+                val res = ShizukuBridge.powerAction(action)
+                if (res.exitCode != 0) toast("Güç eylemi başarısız: ${res.stderr.ifBlank { "Yetki yok" }}")
+            } else {
+                toast("Kapatma/yeniden başlatma için Shizuku izni gerekir.")
+            }
+        }
+    }
+
+    fun toast(message: String) {
+        msgJob?.cancel()
+        _uiState.update { it.copy(statusMessage = message) }
+        msgJob = viewModelScope.launch {
+            delay(2_600L)
+            _uiState.update { it.copy(statusMessage = null) }
+        }
+    }
+}
