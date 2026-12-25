@@ -23,13 +23,22 @@
     <string name="cd_search">Ara</string>
     <string name="cd_close">Kapat</string>
 
-    <string name="tool_documents">Belgeler</string>
+    <string name="tool_documents">Belgelerim</string>
+    <string name="tool_computer">Bilgisayar</string>
+    <string name="tool_network">Ağ</string>
+    <string name="tool_recycle_bin">Çöp Kutusu</string>
+    <string name="tool_tools_folder">Araçlar</string>
     <string name="tool_control_panel">Denetim Masası</string>
     <string name="tool_terminal">Komut Penceresi</string>
     <string name="tool_task_manager">Görev Yöneticisi</string>
     <string name="tool_personalize">Kişiselleştir</string>
     <string name="tool_settings">Ayarlar</string>
     <string name="tool_adreno">Adreno Grafik</string>
+    <string name="tool_game_mode">Oyun Modu</string>
+    <string name="tool_system_ui">Sistem UI</string>
+    <string name="tool_notifications">Bildirimler</string>
+    <string name="tool_apps">Uygulamalar</string>
+    <string name="tool_games_folder">Oyunlar</string>
 
     <string name="start_label">Başlat</string>
     <string name="start_home">Ana Sayfa</string>
@@ -42,6 +51,10 @@
     <string name="start_settings">Ayarlar</string>
     <string name="start_power">Kapat / Yeniden Başlat</string>
     <string name="start_search_hint">Uygulama veya araç ara…</string>
+
+    <string name="cd_keyboard_toggle">Ekran Klavyesini Aç veya Kapat</string>
+    <string name="cd_notifications">Bildirimler</string>
+    <string name="ime_label">PadDesk Klavye</string>
 
     <string name="taskbar_no_open_windows">Açık pencere yok</string>
     <string name="refresh_rate_format">%1$d Hz</string>

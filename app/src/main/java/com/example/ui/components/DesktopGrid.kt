@@ -3,7 +3,7 @@ package com.example.ui.components
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -71,6 +72,7 @@ fun DesktopGrid(
     onDesktopContextMenu: (Float, Float) -> Unit,
     onDesktopTap: () -> Unit,
     onMoveShortcutOffset: (String, Float, Float) -> Unit,
+    gamesPreview: List<DesktopShortcut> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val style = LocalPadDeskStyle.current
@@ -129,22 +131,24 @@ fun DesktopGrid(
                         freeDragEnabled = false,
                         onOpen = { onShortcutOpen(shortcut) },
                         onContextMenu = { x, y -> onShortcutContextMenu(shortcut, x, y) },
-                        onDragCommit = { _, _ -> }
+                        onDragCommit = { _, _ -> },
+                        gamesPreview = gamesPreview
                     )
                 }
             }
         } else {
-            // Freeform desktop icon placement (drag any icon anywhere on screen!)
+            // Freeform PC desktop placement: drag any icon immediately anywhere with touch or mouse!
             val areaWPx = with(density) { maxWidth.toPx() }
             val areaHPx = with(density) { maxHeight.toPx() }
             val tileWPx = with(density) { (tileW + 14.dp).toPx() }
             val tileHPx = with(density) { (iconDp + 52.dp).toPx() }
-            val cols = (areaWPx / tileWPx).toInt().coerceAtLeast(3)
+            val maxRows = ((areaHPx - 24f) / tileHPx).toInt().coerceAtLeast(1)
 
             Box(modifier = Modifier.fillMaxSize().testTag("desktop_free_canvas")) {
-                shortcuts.forEachIndexed { idx, shortcut ->
-                    val defaultX = 16f + (idx % cols) * tileWPx
-                    val defaultY = 16f + (idx / cols) * tileHPx
+                shortcuts.distinctBy { it.id }.forEachIndexed { idx, shortcut ->
+                    // Initial Windows-style vertical columns down the left side
+                    val defaultX = 16f + (idx / maxRows) * tileWPx
+                    val defaultY = 16f + (idx % maxRows) * tileHPx
                     val saved = settings.desktopCustomOffsets[shortcut.id]
                     val startX = (saved?.first ?: defaultX).coerceIn(0f, (areaWPx - tileWPx).coerceAtLeast(0f))
                     val startY = (saved?.second ?: defaultY).coerceIn(0f, (areaHPx - tileHPx).coerceAtLeast(0f))
@@ -157,9 +161,14 @@ fun DesktopGrid(
                     Box(
                         modifier = Modifier
                             .offset { IntOffset(dragOffset.x.roundToInt(), dragOffset.y.roundToInt()) }
-                            .zIndex(if (isDragging) 10f else 1f)
-                            .pointerInput(shortcut.id, areaWPx, areaHPx) {
-                                detectDragGesturesAfterLongPress(
+                            .zIndex(if (isDragging) 20f else 1f)
+                            .graphicsLayer {
+                                val lift = if (isDragging) 1.07f else 1f
+                                scaleX = lift
+                                scaleY = lift
+                            }
+                            .pointerInput(shortcut.id, areaWPx, areaHPx, tileWPx, tileHPx) {
+                                detectDragGestures(
                                     onDragStart = { isDragging = true },
                                     onDragCancel = { isDragging = false },
                                     onDragEnd = {
@@ -185,7 +194,8 @@ fun DesktopGrid(
                             freeDragEnabled = true,
                             onOpen = { onShortcutOpen(shortcut) },
                             onContextMenu = { x, y -> onShortcutContextMenu(shortcut, x, y) },
-                            onDragCommit = { _, _ -> }
+                            onDragCommit = { _, _ -> },
+                            gamesPreview = gamesPreview
                         )
                     }
                 }
@@ -204,7 +214,8 @@ private fun DesktopShortcutTile(
     freeDragEnabled: Boolean,
     onOpen: () -> Unit,
     onContextMenu: (Float, Float) -> Unit,
-    onDragCommit: (Float, Float) -> Unit
+    onDragCommit: (Float, Float) -> Unit,
+    gamesPreview: List<DesktopShortcut> = emptyList()
 ) {
     val style = LocalPadDeskStyle.current
     var rootOrigin by remember { mutableStateOf(Offset.Zero) }
@@ -233,13 +244,11 @@ private fun DesktopShortcutTile(
                     }
                 }
             }
-            .pointerInput(shortcut.id, freeDragEnabled) {
+            .pointerInput(shortcut.id) {
                 detectTapGestures(
                     onTap = { onOpen() },
                     onLongPress = { pos ->
-                        if (!freeDragEnabled) {
-                            onContextMenu(rootOrigin.x + pos.x, rootOrigin.y + pos.y)
-                        }
+                        onContextMenu(rootOrigin.x + pos.x, rootOrigin.y + pos.y)
                     }
                 )
             }
@@ -254,29 +263,57 @@ private fun DesktopShortcutTile(
                     containerSize = iconDp.dp,
                     iconSize = (iconDp * 0.56f).dp,
                     tintOverride = shortcut.customTintHex,
-                    contentDescription = shortcut.label
+                    contentDescription = shortcut.label,
+                    gamesPreview = gamesPreview
                 )
             }
             is ShortcutTarget.DesktopFile -> {
-                val (vec, tint) = when {
-                    target.isDirectory -> Icons.Filled.Folder to style.folderAmber
-                    shortcut.label.endsWith(".zip", ignoreCase = true) -> Icons.Filled.Archive to Color(0xFFFF8F00)
-                    else -> Icons.Filled.Description to style.accentLight
-                }
-                Box(
-                    modifier = Modifier
-                        .size(iconDp.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(style.panelBg.copy(alpha = 0.86f))
-                        .border(1.dp, (shortcut.customTintHex?.let { Color(it) } ?: tint).copy(alpha = 0.7f), RoundedCornerShape(10.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = vec,
-                        contentDescription = shortcut.label,
-                        tint = shortcut.customTintHex?.let { Color(it) } ?: tint,
-                        modifier = Modifier.size((iconDp * 0.58f).dp)
-                    )
+                if (style.iconPack == IconPackStyle.FLUENT_3D) {
+                    Box(modifier = Modifier.size(iconDp.dp), contentAlignment = Alignment.Center) {
+                        when {
+                            target.isDirectory -> FluentFolderIcon(size = (iconDp * 0.96f).dp, contentDescription = shortcut.label)
+                            shortcut.label.endsWith(".zip", ignoreCase = true) -> FluentArchiveIcon(size = (iconDp * 0.92f).dp, contentDescription = shortcut.label)
+                            else -> FluentDocumentIcon(size = (iconDp * 0.92f).dp, contentDescription = shortcut.label)
+                        }
+                    }
+                } else if (style.iconPack == IconPackStyle.ALIENWARE_INVADER) {
+                    Box(modifier = Modifier.size(iconDp.dp), contentAlignment = Alignment.Center) {
+                        when {
+                            target.isDirectory -> InvaderFolderIcon(size = (iconDp * 0.96f).dp, contentDescription = shortcut.label)
+                            shortcut.label.endsWith(".zip", ignoreCase = true) -> InvaderArchiveIcon(size = (iconDp * 0.92f).dp, contentDescription = shortcut.label)
+                            else -> InvaderDocumentIcon(size = (iconDp * 0.92f).dp, contentDescription = shortcut.label)
+                        }
+                    }
+                } else if (style.iconPack == IconPackStyle.VIVID_GLASS || style.iconPack == IconPackStyle.SOFT_FROST) {
+                    val variant = if (style.iconPack == IconPackStyle.VIVID_GLASS) GlossyVariant.VIVID_GLASS else GlossyVariant.SOFT_FROST
+                    Box(modifier = Modifier.size(iconDp.dp), contentAlignment = Alignment.Center) {
+                        when {
+                            target.isDirectory -> GlossyFolderIcon(variant = variant, size = (iconDp * 0.96f).dp, contentDescription = shortcut.label)
+                            shortcut.label.endsWith(".zip", ignoreCase = true) -> GlossyArchiveIcon(variant = variant, size = (iconDp * 0.92f).dp, contentDescription = shortcut.label)
+                            else -> GlossyDocumentIcon(variant = variant, size = (iconDp * 0.92f).dp, contentDescription = shortcut.label)
+                        }
+                    }
+                } else {
+                    val (vec, tint) = when {
+                        target.isDirectory -> Icons.Filled.Folder to style.folderAmber
+                        shortcut.label.endsWith(".zip", ignoreCase = true) -> Icons.Filled.Archive to Color(0xFFFF8F00)
+                        else -> Icons.Filled.Description to style.accentLight
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(iconDp.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(style.panelBg.copy(alpha = 0.86f))
+                            .border(1.dp, (shortcut.customTintHex?.let { Color(it) } ?: tint).copy(alpha = 0.7f), RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = vec,
+                            contentDescription = shortcut.label,
+                            tint = shortcut.customTintHex?.let { Color(it) } ?: tint,
+                            modifier = Modifier.size((iconDp * 0.58f).dp)
+                        )
+                    }
                 }
             }
             is ShortcutTarget.AndroidApp -> {
@@ -318,19 +355,33 @@ private fun StyledAppIcon(
         IconPackStyle.WIN10_FLAT -> RoundedCornerShape(3.dp)
         else -> RoundedCornerShape(10.dp)
     }
+    val isFrameless = iconPack == IconPackStyle.ORIGINAL ||
+        iconPack == IconPackStyle.FLUENT_3D ||
+        iconPack == IconPackStyle.VIVID_GLASS ||
+        iconPack == IconPackStyle.SOFT_FROST
     val borderColor = customTintHex?.let { Color(it) } ?: when (iconPack) {
-        IconPackStyle.ORIGINAL -> Color.Transparent
+        IconPackStyle.ORIGINAL, IconPackStyle.FLUENT_3D -> Color.Transparent
+        IconPackStyle.VIVID_GLASS -> Color(0xFF1995FF).copy(alpha = 0.45f)
+        IconPackStyle.SOFT_FROST -> Color.White.copy(alpha = 0.48f)
+        IconPackStyle.ALIENWARE_INVADER -> Color(0xFF00C2FF).copy(alpha = 0.78f)
         IconPackStyle.AERO_GLASS -> Color.White.copy(alpha = 0.55f)
         IconPackStyle.PADDESK_NEON -> style.borderActive.copy(alpha = 0.65f)
         else -> style.borderInactive.copy(alpha = 0.6f)
     }
-    val borderWidth = if (iconPack == IconPackStyle.ORIGINAL && customTintHex == null) 0.dp else 1.2.dp
+    val borderWidth = if (iconPack == IconPackStyle.ORIGINAL || iconPack == IconPackStyle.FLUENT_3D) {
+        if (customTintHex == null) 0.dp else 1.2.dp
+    } else 1.2.dp
+    val backing = when {
+        isFrameless -> Color.Transparent
+        iconPack == IconPackStyle.ALIENWARE_INVADER -> Color(0xFF070B12).copy(alpha = 0.78f)
+        else -> style.panelBg.copy(alpha = 0.5f)
+    }
 
     Box(
         modifier = Modifier
             .size(iconDp.dp)
             .clip(shape)
-            .background(if (iconPack == IconPackStyle.ORIGINAL) Color.Transparent else style.panelBg.copy(alpha = 0.5f))
+            .background(backing)
             .border(borderWidth, borderColor, shape),
         contentAlignment = Alignment.Center
     ) {
@@ -340,7 +391,7 @@ private fun StyledAppIcon(
                 contentDescription = label,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .size(if (iconPack == IconPackStyle.ORIGINAL) iconDp.dp else (iconDp - 4).dp)
+                    .size(if (isFrameless) iconDp.dp else (iconDp - 4).dp)
                     .clip(shape)
             )
         }

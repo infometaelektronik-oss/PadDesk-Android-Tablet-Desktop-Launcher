@@ -8,13 +8,22 @@ enum class SystemToolType(
     val id: String,
     val labelRes: Int
 ) {
+    COMPUTER(id = "sys_computer", labelRes = R.string.tool_computer),
     DOCUMENTS(id = "sys_documents", labelRes = R.string.tool_documents),
+    NETWORK(id = "sys_network", labelRes = R.string.tool_network),
+    RECYCLE_BIN(id = "sys_recycle_bin", labelRes = R.string.tool_recycle_bin),
+    TOOLS_FOLDER(id = "sys_tools_folder", labelRes = R.string.tool_tools_folder),
     CONTROL_PANEL(id = "sys_control_panel", labelRes = R.string.tool_control_panel),
     TERMINAL(id = "sys_terminal", labelRes = R.string.tool_terminal),
     TASK_MANAGER(id = "sys_task_manager", labelRes = R.string.tool_task_manager),
     ADRENO_GRAPHICS(id = "sys_adreno", labelRes = R.string.tool_adreno),
     PERSONALIZE(id = "sys_personalize", labelRes = R.string.tool_personalize),
-    SETTINGS(id = "sys_settings", labelRes = R.string.tool_settings)
+    SETTINGS(id = "sys_settings", labelRes = R.string.tool_settings),
+    GAME_MODE(id = "sys_game_mode", labelRes = R.string.tool_game_mode),
+    SYSTEM_UI(id = "sys_system_ui", labelRes = R.string.tool_system_ui),
+    NOTIFICATIONS(id = "sys_notifications", labelRes = R.string.tool_notifications),
+    APPS(id = "sys_apps", labelRes = R.string.tool_apps),
+    GAMES_FOLDER(id = "sys_games_folder", labelRes = R.string.tool_games_folder)
 }
 
 enum class ControlPanelCategory(val title: String) {
@@ -23,8 +32,28 @@ enum class ControlPanelCategory(val title: String) {
     SOUND("Ses"),
     BATTERY("Pil"),
     ADRENO("Adreno Grafik"),
+    SYSTEM_UI("Sistem UI"),
     APPS("Uygulamalar"),
     SYSTEM("Sistem")
+}
+
+enum class Win11SettingsCategory(val id: String, val title: String) {
+    SYSTEM("system", "Sistem"),
+    DISPLAY("display", "Ekran & Hz"),
+    APPEARANCE("appearance", "Tema & Simge"),
+    TYPOGRAPHY("typography", "Yazı Tipi"),
+    DESKTOP("desktop", "Masaüstü"),
+    APPS_WINDOW("apps", "Pencere Modu"),
+    GAME_MODE("game", "Oyun Modu"),
+    SYSTEM_UI("sysui", "Sistem UI & ADB"),
+    KEYBOARD("keyboard", "Ekran Klavyesi"),
+    LAUNCHER("launcher", "Varsayılan Başlatıcı"),
+    ABOUT("about", "Hakkında")
+}
+
+enum class ActionCenterTab {
+    QUICK,
+    NOTIFICATIONS
 }
 
 @Immutable
@@ -52,12 +81,13 @@ data class DesktopWindow(
     val tool: SystemToolType,
     val xDp: Float = 80f,
     val yDp: Float = 40f,
-    val widthDp: Float = 660f,
-    val heightDp: Float = 430f,
+    val widthDp: Float = 720f,
+    val heightDp: Float = 450f,
     val snapMode: WindowSnapMode = WindowSnapMode.FREE,
     val isMinimized: Boolean = false,
     val zIndex: Int = 0,
     val initialCategory: ControlPanelCategory? = null,
+    val initialSettingsCategory: Win11SettingsCategory? = null,
     val initialTerminalCommand: String? = null
 )
 
@@ -92,7 +122,27 @@ data class SystemStatus(
     val wifiSsid: String = "",
     val ipAddress: String = "",
     val refreshRateHz: Int = 60,
-    val supportedRefreshRates: List<Int> = listOf(60)
+    val supportedRefreshRates: List<Int> = listOf(60, 90, 120, 144)
+)
+
+@Immutable
+data class NotificationItem(
+    val id: String,
+    val appName: String,
+    val title: String,
+    val text: String,
+    val timestampText: String,
+    val isSystem: Boolean
+)
+
+@Immutable
+data class TrashItem(
+    val path: String,
+    val name: String,
+    val originalPath: String,
+    val isDirectory: Boolean,
+    val sizeBytes: Long,
+    val deletedAtMs: Long
 )
 
 @Immutable
@@ -167,6 +217,9 @@ data class DesktopUiState(
     val installedApps: List<DesktopShortcut> = emptyList(),
     val desktopFiles: List<DesktopShortcut> = emptyList(),
     val desktopShortcuts: List<DesktopShortcut> = emptyList(),
+    val toolsFolderShortcuts: List<DesktopShortcut> = emptyList(),
+    val gamesFolderShortcuts: List<DesktopShortcut> = emptyList(),
+    val trashItems: List<TrashItem> = emptyList(),
     val selectedShortcutId: String? = null,
     val openWindows: List<DesktopWindow> = emptyList(),
     val taskbarItems: List<TaskbarItem> = emptyList(),
@@ -174,7 +227,15 @@ data class DesktopUiState(
     val startMenuTab: StartMenuTab = StartMenuTab.HOME,
     val startSearchQuery: String = "",
     val isActionCenterOpen: Boolean = false,
+    val actionCenterTab: ActionCenterTab = ActionCenterTab.QUICK,
     val isAeroPeekActive: Boolean = false,
+    val isKeyboardOpen: Boolean = false,
+    val isCtrlAltDelOpen: Boolean = false,
+    val isDefaultLauncher: Boolean = false,
+    val isFreeformSystemEnabled: Boolean = false,
+    val notifications: List<NotificationItem> = emptyList(),
+    val inAppNotifications: List<NotificationItem> = emptyList(),
+    val clipboardHistory: List<String> = emptyList(),
     val contextMenu: ContextMenuState? = null,
     val clipboard: ClipboardPayload? = null,
     val canUndo: Boolean = false,

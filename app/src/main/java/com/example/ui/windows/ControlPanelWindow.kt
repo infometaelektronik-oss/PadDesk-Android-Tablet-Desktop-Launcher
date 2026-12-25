@@ -91,6 +91,7 @@ fun ControlPanelWindow(
                     ControlPanelCategory.SOUND -> Icons.Filled.VolumeUp
                     ControlPanelCategory.BATTERY -> Icons.Filled.BatteryChargingFull
                     ControlPanelCategory.ADRENO -> Icons.Filled.Memory
+                    ControlPanelCategory.SYSTEM_UI -> Icons.Filled.DisplaySettings
                     ControlPanelCategory.APPS -> Icons.Filled.Apps
                     ControlPanelCategory.SYSTEM -> Icons.Filled.Settings
                 }
@@ -134,6 +135,12 @@ fun ControlPanelWindow(
                 ControlPanelCategory.SOUND -> SoundSection(context)
                 ControlPanelCategory.BATTERY -> BatterySection(settings, status, onUpdateSettings, context)
                 ControlPanelCategory.ADRENO -> AdrenoGraphicsSection(settings, status, shizukuReady, gpuPercent, onUpdateSettings, onApplyRefreshRate, onRunGpuShellCommand)
+                ControlPanelCategory.SYSTEM_UI -> {
+                    Text("Üst durum çubuğu, simge kara listesi, gezinme çubuğu, DPI ve animasyon hızı için Sistem UI aracını kullanın.", style = MaterialTheme.typography.bodyMedium, color = style.textSecondary)
+                    Button(onClick = { onRunGpuShellCommand("settings get global enable_freeform_support; settings get system peak_refresh_rate") }) {
+                        Text("Sistem UI & Freeform Durumunu Kontrol Et")
+                    }
+                }
                 ControlPanelCategory.APPS -> {
                     Text("Yüklü uygulamalar ve varsayılanlar için sistem ayarlarına geçiş:", style = MaterialTheme.typography.bodyMedium, color = style.textSecondary)
                     Button(onClick = { openSys(context, Settings.ACTION_APPLICATION_SETTINGS) }) { Text("Uygulama Yöneticisini Aç") }
@@ -161,7 +168,7 @@ private fun DisplaySection(
 
     Text("Yenileme Hızı (Aktif: ${status.refreshRateHz} Hz)", style = MaterialTheme.typography.labelMedium, color = style.textSecondary)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        status.supportedRefreshRates.sortedDescending().forEach { hz ->
+        listOf(60, 90, 120, 144).forEach { hz ->
             val sel = settings.targetRefreshRateHz == hz
             OutlinedButton(onClick = {
                 onUpdateSettings { it.copy(targetRefreshRateHz = hz) }

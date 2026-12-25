@@ -108,6 +108,113 @@ object ShizukuBridge {
         return cleaned.toFloatOrNull()?.coerceIn(0f, 100f)
     }
 
+    suspend fun enableGlobalFreeformSupport(): ShellExecutionResult = runCommand(
+        "settings put global enable_freeform_support 1 && " +
+            "settings put global force_resizable_activities 1 && " +
+            "settings put global enable_non_resizable_multi_window 1"
+    )
+
+    suspend fun isGlobalFreeformEnabled(): Boolean {
+        if (!hasPermission()) return false
+        val res = runCommand("settings get global enable_freeform_support")
+        return res.exitCode == 0 && res.stdout.trim() == "1"
+    }
+
+    suspend fun setSystemRefreshRate(hz: Int): ShellExecutionResult {
+        val safeHz = hz.coerceIn(60, 144)
+        return runCommand(
+            "settings put system peak_refresh_rate $safeHz.0 && " +
+                "settings put system min_refresh_rate $safeHz.0 && " +
+                "settings put system user_refresh_rate $safeHz"
+        )
+    }
+
+    suspend fun setIconBlacklist(items: Set<String>): ShellExecutionResult {
+        val cmd = if (items.isEmpty()) {
+            "settings delete secure icon_blacklist"
+        } else {
+            val cleaned = items.map { escapeShellArg(it) }.filter { it.isNotBlank() }.joinToString(",")
+            "settings put secure icon_blacklist $cleaned"
+        }
+        return runCommand(cmd)
+    }
+
+    suspend fun setAnimationScale(scale: Float): ShellExecutionResult {
+        val s = String.format(java.util.Locale.US, "%.2f", scale.coerceIn(0f, 1.5f))
+        return runCommand(
+            "settings put global window_animation_scale $s && " +
+                "settings put global transition_animation_scale $s && " +
+                "settings put global animator_duration_scale $s"
+        )
+    }
+
+    suspend fun setNavBarGestureHide(hide: Boolean): ShellExecutionResult {
+        val v = if (hide) "1" else "0"
+        return runCommand("settings put global force_fsg_nav_bar $v")
+    }
+
+    suspend fun setDisplayDensity(dpi: Int?): ShellExecutionResult {
+        val cmd = if (dpi == null) "wm density reset" else "wm density ${dpi.coerceIn(200, 640)}"
+        return runCommand(cmd)
+    }
+
+    suspend fun expandNotifications(): ShellExecutionResult =
+        runCommand("cmd statusbar expand-notifications")
+
+    suspend fun expandQuickSettings(): ShellExecutionResult =
+        runCommand("cmd statusbar expand-settings")
+
+    suspend fun setDefaultHomeViaShell(component: String): ShellExecutionResult =
+        runCommand("cmd package set-home-activity ${escapeShellArg(component)}")
+
+    suspend fun enableAndSelectIme(imeId: String): ShellExecutionResult {
+        val safeId = escapeShellArg(imeId)
+        return runCommand("ime enable $safeId && ime set $safeId")
+    }
+
+    suspend fun restoreStockSystemUi(): ShellExecutionResult = runCommand(
+        "settings delete secure icon_blacklist && " +
+            "settings put global window_animation_scale 1.0 && " +
+            "settings put global transition_animation_scale 1.0 && " +
+            "settings put global animator_duration_scale 1.0 && " +
+            "settings put global force_fsg_nav_bar 0 && " +
+            "wm density reset"
+    )
+
+    suspend fun readActiveNotifications(): List<com.example.model.NotificationItem> {
+        if (!hasPermission()) return emptyList()
+        val res = runCommand("dumpsys notification --noredact | head -n 450")
+        if (res.exitCode != 0 || res.stdout.isBlank()) return emptyList()
+        return parseDumpsysNotifications(res.stdout)
+    }
+
+    private fun parseDumpsysNotifications(raw: String): List<com.example.model.NotificationItem> {
+        val items = mutableListOf<com.example.model.NotificationItem>()
+        val blocks = raw.split("NotificationRecord(")
+        val pkgRegex = Regex("pkg=([\\w.]+)")
+        val titleRegex = Regex("android\\.title=String \\((.*?)\\)")
+        val textRegex = Regex("android\\.text=String \\((.*?)\\)")
+        val timeFmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+        val nowText = timeFmt.format(java.util.Date())
+
+        blocks.drop(1).take(30).forEachIndexed { idx, block ->
+            val pkg = pkgRegex.find(block)?.groupValues?.getOrNull(1) ?: return@forEachIndexed
+            val title = titleRegex.find(block)?.groupValues?.getOrNull(1).orEmpty().trim()
+            val text = textRegex.find(block)?.groupValues?.getOrNull(1).orEmpty().trim()
+            if (title.isBlank() && text.isBlank()) return@forEachIndexed
+            val shortName = pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+            items += com.example.model.NotificationItem(
+                id = "sys_${pkg}_$idx",
+                appName = shortName,
+                title = title.ifBlank { shortName },
+                text = text,
+                timestampText = nowText,
+                isSystem = true
+            )
+        }
+        return items.distinctBy { "${it.appName}|${it.title}|${it.text}" }
+    }
+
     suspend fun powerAction(action: String): ShellExecutionResult {
         val cmd = when (action) {
             "shutdown" -> "reboot -p"
@@ -119,5 +226,5 @@ object ShizukuBridge {
     }
 
     private fun escapeShellArg(value: String): String =
-        value.replace(Regex("[^a-zA-Z0-9._/\\-$]"), "")
+        value.replace(Regex("[^a-zA-Z0-9._/\\-$,]"), "")
 }

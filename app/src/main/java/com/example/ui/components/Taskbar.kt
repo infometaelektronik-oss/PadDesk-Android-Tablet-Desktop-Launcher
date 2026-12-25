@@ -21,12 +21,16 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.BatteryStd
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Lan
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SignalCellularAlt
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Tune
@@ -37,16 +41,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -55,24 +60,86 @@ import com.example.model.NetworkType
 import com.example.model.PersonalizationSettings
 import com.example.model.ShortcutTarget
 import com.example.model.SystemStatus
+import com.example.model.SystemToolType
 import com.example.model.TaskbarItem
 import com.example.ui.theme.LocalPadDeskStyle
 
+private val DEFAULT_PINNED_TOOLS = listOf(
+    SystemToolType.DOCUMENTS,
+    SystemToolType.TOOLS_FOLDER,
+    SystemToolType.TERMINAL,
+    SystemToolType.GAME_MODE,
+    SystemToolType.PERSONALIZE,
+    SystemToolType.SYSTEM_UI,
+    SystemToolType.SETTINGS
+)
+
+private data class TaskbarSlot(
+    val id: String,
+    val label: String,
+    val tool: SystemToolType?,
+    val openItem: TaskbarItem?,
+    val badgeCount: Int = 0
+)
+
+/**
+ * Windows 11-inspired translucent dark-navy Taskbar matching the user's attached reference:
+ * - Frameless Start button (Android neon logo)
+ * - Rounded Search pill ("Ara")
+ * - Overlapping Task View icon
+ * - Clean icon-only pinned + open apps row with tiny centered pill/dot indicators & badges
+ * - Compact right system tray (Keyboard, Notifications, Hz, Wi-Fi, Battery, Clock, Aero Peek)
+ */
 @Composable
 fun Taskbar(
     isStartMenuOpen: Boolean,
     isActionCenterOpen: Boolean,
+    isKeyboardOpen: Boolean,
     isAeroPeekActive: Boolean,
+    notificationCount: Int,
     settings: PersonalizationSettings,
     items: List<TaskbarItem>,
     systemStatus: SystemStatus,
     onStartClick: () -> Unit,
+    onSearchClick: () -> Unit = onStartClick,
+    onPinnedToolClick: (SystemToolType) -> Unit = {},
     onItemClick: (String) -> Unit,
+    onKeyboardClick: () -> Unit,
+    onNotificationsClick: () -> Unit,
     onActionCenterClick: () -> Unit,
     onAeroPeekClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val style = LocalPadDeskStyle.current
+
+    val slots = remember(items, notificationCount) {
+        val openByTool = items.mapNotNull { item ->
+            val tool = (item.target as? ShortcutTarget.SystemTool)?.tool ?: return@mapNotNull null
+            tool to item
+        }.toMap()
+        val pinnedIds = DEFAULT_PINNED_TOOLS.map { it.id }.toSet()
+        val pinnedSlots = DEFAULT_PINNED_TOOLS.map { tool ->
+            val open = openByTool[tool]
+            TaskbarSlot(
+                id = tool.id,
+                label = open?.label ?: tool.name,
+                tool = tool,
+                openItem = open,
+                badgeCount = 0
+            )
+        }
+        val extraOpenSlots = items
+            .filterNot { it.id in pinnedIds }
+            .map { open ->
+                TaskbarSlot(
+                    id = open.id,
+                    label = open.label,
+                    tool = (open.target as? ShortcutTarget.SystemTool)?.tool,
+                    openItem = open
+                )
+            }
+        pinnedSlots + extraOpenSlots
+    }
 
     Column(
         modifier = modifier
@@ -81,64 +148,183 @@ fun Taskbar(
             .windowInsetsPadding(WindowInsets.navigationBars)
             .testTag("taskbar_container")
     ) {
+        // Crisp 1dp top glass edge sheen matching Image 1
         HorizontalDivider(
             thickness = 1.dp,
-            color = if (style.glassEnabled) style.borderActive.copy(alpha = 0.6f) else style.borderInactive
+            color = if (style.isLight) Color(0xFFCBD5E1) else Color(0xFF3E5A82).copy(alpha = 0.65f)
         )
 
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(56.dp)
-                .padding(horizontal = 6.dp)
+                .height(54.dp)
+                .padding(horizontal = 8.dp)
         ) {
-            val isCompactPortrait = maxWidth < 620.dp
+            val isCompactPortrait = maxWidth < 680.dp
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                // Left: Start button with user's 3rd attached neon green Android robot icon
-                StartTaskbarButton(
-                    isActive = isStartMenuOpen,
-                    showLabel = !isCompactPortrait,
-                    onClick = onStartClick
-                )
-
-                // Center: Open windows & apps strip
-                LazyRow(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically
+                // Left/Center-Primary Cluster: Start + Search Pill + Task View + Icon-only Row
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (isCompactPortrait) 4.dp else 6.dp)
                 ) {
-                    if (items.isEmpty() && !isCompactPortrait) {
-                        item(key = "empty_hint") {
-                            Text(
-                                text = stringResource(R.string.taskbar_no_open_windows),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = style.textMuted,
-                                maxLines = 1
+                    StartTaskbarButton(
+                        isActive = isStartMenuOpen,
+                        onClick = onStartClick
+                    )
+
+                    if (isCompactPortrait) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(if (style.isLight) Color(0xFFE2E8F0) else Color(0xFF24354F).copy(alpha = 0.85f))
+                                .clickable(onClick = onSearchClick)
+                                .testTag("taskbar_search_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Search,
+                                contentDescription = stringResource(R.string.cd_search),
+                                tint = style.textPrimary,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     } else {
-                        items(items = items, key = { it.id }) { item ->
-                            TaskbarAppButton(
-                                item = item,
-                                compact = isCompactPortrait,
-                                onClick = { onItemClick(item.id) }
+                        // Windows 11 Search Pill ("Ara") matching Image 1
+                        Row(
+                            modifier = Modifier
+                                .height(36.dp)
+                                .widthIn(min = 168.dp, max = 216.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    if (style.isLight) Color(0xFFFFFFFF).copy(alpha = 0.88f)
+                                    else Color(0xFF23344D).copy(alpha = 0.88f)
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (style.isLight) Color(0xFFCBD5E1) else Color(0xFF42597A).copy(alpha = 0.65f),
+                                    shape = RoundedCornerShape(50)
+                                )
+                                .clickable(onClick = onSearchClick)
+                                .padding(horizontal = 13.dp)
+                                .testTag("taskbar_search_button"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Search,
+                                contentDescription = stringResource(R.string.cd_search),
+                                tint = style.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Ara",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = style.textSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    // Task View overlapping squares icon matching Image 1
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isAeroPeekActive) Color.White.copy(alpha = 0.14f) else Color.Transparent)
+                            .clickable(onClick = onAeroPeekClick)
+                            .testTag("taskbar_task_view_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        FluentTaskViewIcon(
+                            size = 24.dp,
+                            contentDescription = "Görev Görünümü"
+                        )
+                    }
+
+                    // Clean icon-only pinned + open apps row with tiny pill/dot indicators
+                    LazyRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.Start),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        items(items = slots, key = { it.id }) { slot ->
+                            TaskbarFluentIconButton(
+                                slot = slot,
+                                onClick = {
+                                    if (slot.openItem != null) {
+                                        onItemClick(slot.openItem.id)
+                                    } else if (slot.tool != null) {
+                                        onPinnedToolClick(slot.tool)
+                                    }
+                                }
                             )
                         }
                     }
                 }
 
-                // Right: Tray + customizable Clock + Aero Peek strip
+                // Right Cluster: Keyboard + Notifications + Tray + Clock + Aero Peek strip
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isKeyboardOpen) style.accent.copy(alpha = 0.25f) else Color.Transparent)
+                            .clickable(onClick = onKeyboardClick)
+                            .testTag("taskbar_keyboard_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Keyboard,
+                            contentDescription = stringResource(R.string.cd_keyboard_toggle),
+                            tint = if (isKeyboardOpen) style.neonGreen else style.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onNotificationsClick)
+                            .testTag("taskbar_notifications_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Notifications,
+                            contentDescription = stringResource(R.string.cd_notifications),
+                            tint = if (notificationCount > 0) style.accentLight else style.textSecondary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                        if (notificationCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 7.dp, end = 6.dp)
+                                    .size(17.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF8CD2FF)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (notificationCount > 9) "9+" else "$notificationCount",
+                                    color = Color(0xFF0A1E33),
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
                     SystemTray(
                         status = systemStatus,
                         clockStyle = settings.clockStyle,
@@ -148,21 +334,16 @@ fun Taskbar(
                         onClick = onActionCenterClick
                     )
 
-                    // Aero Peek / Show Desktop strip (Windows-style far right corner)
+                    // Thin right Aero Peek / Show Desktop strip
                     Box(
                         modifier = Modifier
-                            .width(if (isCompactPortrait) 16.dp else 18.dp)
+                            .width(12.dp)
                             .height(48.dp)
-                            .padding(vertical = 4.dp, horizontal = 3.dp)
-                            .clip(RoundedCornerShape(3.dp))
+                            .padding(vertical = 8.dp, horizontal = 3.dp)
+                            .clip(RoundedCornerShape(2.dp))
                             .background(
-                                if (isAeroPeekActive) style.accent.copy(alpha = 0.7f)
-                                else style.borderInactive.copy(alpha = 0.45f)
-                            )
-                            .border(
-                                width = 1.dp,
-                                color = if (isAeroPeekActive) style.accentLight else style.borderInactive,
-                                shape = RoundedCornerShape(3.dp)
+                                if (isAeroPeekActive) style.accentLight
+                                else style.borderInactive.copy(alpha = 0.55f)
                             )
                             .clickable(onClick = onAeroPeekClick)
                             .testTag("aero_peek_button")
@@ -176,122 +357,101 @@ fun Taskbar(
 @Composable
 private fun StartTaskbarButton(
     isActive: Boolean,
-    showLabel: Boolean,
     onClick: () -> Unit
 ) {
-    val style = LocalPadDeskStyle.current
-    val shape = RoundedCornerShape(style.buttonCorner)
-    val bgColor = if (isActive) style.accent.copy(alpha = 0.25f) else Color.Transparent
-    val borderColor = if (isActive) style.accentLight else style.borderActive.copy(alpha = 0.42f)
-
-    Row(
+    Box(
         modifier = Modifier
-            .height(48.dp)
-            .widthIn(min = 48.dp)
-            .clip(shape)
-            .background(bgColor)
-            .border(width = 1.dp, color = borderColor, shape = shape)
+            .size(48.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (isActive) Color.White.copy(alpha = 0.12f) else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = if (showLabel) 10.dp else 6.dp)
             .testTag("start_button"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
+        contentAlignment = Alignment.Center
     ) {
         Image(
             painter = painterResource(id = R.drawable.ic_taskbar_android_start),
             contentDescription = stringResource(R.string.cd_start_button),
-            contentScale = ContentScale.Crop,
+            contentScale = ContentScale.Fit,
             modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .size(40.dp)
+                .scale(if (isActive) 1.07f else 1.0f)
         )
-        if (showLabel) {
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = stringResource(R.string.start_label),
-                style = MaterialTheme.typography.labelMedium,
-                color = if (isActive) style.neonGreen else style.textPrimary,
-                maxLines = 1
-            )
-        }
     }
 }
 
 @Composable
-private fun TaskbarAppButton(
-    item: TaskbarItem,
-    compact: Boolean,
+private fun TaskbarFluentIconButton(
+    slot: TaskbarSlot,
     onClick: () -> Unit
 ) {
     val style = LocalPadDeskStyle.current
-    val shape = RoundedCornerShape(style.buttonCorner)
-    val bgColor = when {
-        item.isFocused -> style.accent.copy(alpha = if (style.isLight) 0.18f else 0.26f)
-        !item.isMinimized -> style.windowHeaderInactive.copy(alpha = 0.72f)
-        else -> Color.Transparent
-    }
-    val borderColor = if (item.isFocused) style.borderActive else Color.Transparent
+    val isFocused = slot.openItem?.isFocused == true
+    val isOpen = slot.openItem != null
 
     Box(
         modifier = Modifier
-            .height(48.dp)
-            .widthIn(min = 48.dp, max = if (compact) 54.dp else 160.dp)
-            .clip(shape)
-            .background(bgColor)
-            .border(width = 1.dp, color = borderColor, shape = shape)
+            .size(48.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (isFocused) Color.White.copy(alpha = 0.12f) else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp)
-            .testTag("taskbar_item_${item.id}")
+            .testTag(if (isOpen) "taskbar_item_${slot.id}" else "taskbar_pin_${slot.id}"),
+        contentAlignment = Alignment.Center
     ) {
-        Row(
-            modifier = Modifier.align(Alignment.Center),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            when (val target = item.target) {
-                is ShortcutTarget.SystemTool -> {
-                    SystemToolBadge(
-                        tool = target.tool,
-                        containerSize = 28.dp,
-                        iconSize = 18.dp,
-                        contentDescription = stringResource(R.string.cd_taskbar_item) + ": " + item.label
-                    )
-                }
-                is ShortcutTarget.AndroidApp -> {
-                    val icon = item.appIcon
-                    if (icon != null) {
-                        Image(
-                            bitmap = icon,
-                            contentDescription = item.label,
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                        )
-                    }
-                }
-                is ShortcutTarget.DesktopFile -> Unit
-            }
-            if (!compact) {
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = item.label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (item.isMinimized) style.textSecondary else style.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+        if (slot.tool != null) {
+            SystemToolBadge(
+                tool = slot.tool,
+                containerSize = 30.dp,
+                iconSize = 20.dp,
+                contentDescription = stringResource(R.string.cd_taskbar_item) + ": " + slot.label
+            )
+        } else {
+            val icon = slot.openItem?.appIcon
+            if (icon != null) {
+                Image(
+                    bitmap = icon,
+                    contentDescription = slot.label,
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(7.dp))
                 )
             }
         }
 
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 3.dp)
-                .width(if (item.isFocused) 26.dp else 12.dp)
-                .height(2.5.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(if (item.isFocused) style.accentLight else style.textMuted)
-        )
+        // Notification badge matching Image 1's crisp circular badge style
+        if (slot.badgeCount > 0) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 6.dp, end = 6.dp)
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF93D5FF)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (slot.badgeCount > 9) "9+" else "${slot.badgeCount}",
+                    color = Color(0xFF0A1E33),
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        // Windows 11 tiny centered indicator dot/pill beneath icon (Image 1)
+        if (isOpen) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 3.dp)
+                    .width(if (isFocused) 16.dp else 6.dp)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(
+                        if (isFocused) Color(0xFF60B2FF)
+                        else Color(0xFF8CA4C4).copy(alpha = 0.85f)
+                    )
+            )
+        }
     }
 }
 
@@ -305,23 +465,18 @@ private fun SystemTray(
     onClick: () -> Unit
 ) {
     val style = LocalPadDeskStyle.current
-    val shape = RoundedCornerShape(style.buttonCorner)
+    val shape = RoundedCornerShape(8.dp)
 
     Row(
         modifier = Modifier
             .height(48.dp)
             .clip(shape)
-            .background(if (isActionCenterOpen) style.accent.copy(alpha = 0.24f) else Color.Transparent)
-            .border(
-                width = if (isActionCenterOpen) 1.dp else 0.dp,
-                color = if (isActionCenterOpen) style.borderActive else Color.Transparent,
-                shape = shape
-            )
+            .background(if (isActionCenterOpen) Color.White.copy(alpha = 0.12f) else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = if (compact) 6.dp else 10.dp)
+            .padding(horizontal = if (compact) 6.dp else 9.dp)
             .testTag("system_tray"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 9.dp)
     ) {
         if (gameMode && !compact) {
             Icon(
@@ -358,7 +513,7 @@ private fun SystemTray(
             imageVector = networkIcon,
             contentDescription = networkDesc,
             tint = networkTint,
-            modifier = Modifier.size(17.dp)
+            modifier = Modifier.size(16.dp)
         )
 
         val batteryIcon = when {
@@ -376,7 +531,7 @@ private fun SystemTray(
                 imageVector = batteryIcon,
                 contentDescription = stringResource(R.string.cd_battery_status),
                 tint = batteryTint,
-                modifier = Modifier.size(17.dp)
+                modifier = Modifier.size(16.dp)
             )
             Spacer(modifier = Modifier.width(2.dp))
             Text(

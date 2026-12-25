@@ -1,10 +1,15 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,28 +23,38 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CropSquare
-import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.FilterNone
 import androidx.compose.material.icons.filled.HorizontalSplit
-import androidx.compose.material.icons.filled.Minimize
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.VerticalSplit
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -50,9 +65,13 @@ import com.example.ui.theme.LocalPadDeskStyle
 import kotlin.math.roundToInt
 
 /**
- * Lightweight 144 Hz window frame with Aero Glass sheen, drag titlebar, resize corner handle,
- * and full snap controls (minimize, snap left, snap right, dock side, maximize/restore, close).
+ * Seamless Windows 11 Mica/Frost dark window frame matching the reference design:
+ * - No harsh blue title strip or heavy horizontal divider line below the title bar
+ * - Rounded 16.dp outer corners (0.dp when maximized) with a subtle hairline border
+ * - Clean minimal hairline controls (—, □ with long-press snap menu, ×)
+ * - Double-tap title bar to maximize/restore, drag title bar to move, corner grip to resize
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PadDeskWindowFrame(
     window: DesktopWindow,
@@ -72,6 +91,7 @@ fun PadDeskWindowFrame(
 
     val style = LocalPadDeskStyle.current
     val density = LocalDensity.current
+    var showSnapMenu by remember { mutableStateOf(false) }
 
     // Dynamically clamp window geometry across landscape <-> portrait rotations without losing windows
     val (xDp, yDp, wDp, hDp) = when (window.snapMode) {
@@ -94,6 +114,19 @@ fun PadDeskWindowFrame(
     val xPx = with(density) { xDp.dp.toPx() }
     val yPx = with(density) { yDp.dp.toPx() }
 
+    val frameCorner = if (window.snapMode == WindowSnapMode.MAXIMIZED) 0.dp else 16.dp
+    val shellBg = if (style.isLight) {
+        style.windowBg
+    } else {
+        style.windowBg.copy(alpha = if (style.glassEnabled) 0.90f else 0.98f)
+    }
+    val frameBorder = when {
+        isFocused && !style.isLight -> Color.White.copy(alpha = 0.16f)
+        isFocused -> style.borderActive.copy(alpha = 0.45f)
+        !style.isLight -> Color.White.copy(alpha = 0.08f)
+        else -> style.borderInactive.copy(alpha = 0.55f)
+    }
+
     AeroGlassBox(
         modifier = Modifier
             .offset { IntOffset(xPx.roundToInt(), yPx.roundToInt()) }
@@ -108,18 +141,22 @@ fun PadDeskWindowFrame(
                 )
             }
             .testTag("window_${window.id}"),
-        cornerRadius = if (window.snapMode == WindowSnapMode.MAXIMIZED) 0.dp else style.windowCorner,
-        backgroundColor = style.windowBg,
-        borderColor = if (isFocused) style.borderActive else style.borderInactive
+        cornerRadius = frameCorner,
+        backgroundColor = shellBg,
+        borderColor = frameBorder
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Draggable Window Title Bar
+            // Seamless Mica Title Bar (no contrasting solid strip or hard divider line)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(42.dp)
-                    .background(if (isFocused) style.windowHeaderActive else style.windowHeaderInactive)
-                    .clickable(onClick = onFocus)
+                    .height(48.dp)
+                    .combinedClickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onFocus,
+                        onDoubleClick = { onSnap(WindowSnapMode.MAXIMIZED) }
+                    )
                     .pointerInput(window.id, window.snapMode) {
                         detectDragGestures(
                             onDragStart = { onFocus() },
@@ -131,59 +168,146 @@ fun PadDeskWindowFrame(
                             }
                         )
                     }
-                    .padding(start = 10.dp, end = 4.dp),
+                    .padding(start = 16.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 SystemToolBadge(tool = window.tool, containerSize = 24.dp, iconSize = 15.dp)
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(12.dp))
                 Text(
                     text = window.title,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = style.textPrimary,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                    color = if (isFocused) style.textPrimary else style.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
 
-                val showSnapIcons = wDp >= 420f
-                if (showSnapIcons) {
-                    TitleActionButton(Icons.Filled.VerticalSplit, "Sola yasla", window.snapMode == WindowSnapMode.SNAP_LEFT) {
-                        onSnap(WindowSnapMode.SNAP_LEFT)
-                    }
-                    TitleActionButton(Icons.Filled.HorizontalSplit, "Sağa yasla", window.snapMode == WindowSnapMode.SNAP_RIGHT) {
-                        onSnap(WindowSnapMode.SNAP_RIGHT)
-                    }
-                    TitleActionButton(Icons.Filled.PushPin, "Yana al", window.snapMode == WindowSnapMode.DOCK_SIDE) {
-                        onSnap(WindowSnapMode.DOCK_SIDE)
+                // Minimal Windows 11 hairline caption buttons: —, □ (+ long-press snap menu), ×
+                CaptionGlyphButton(
+                    contentDescription = "Küçült",
+                    hoverColor = if (style.isLight) Color.Black.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.08f),
+                    onClick = onMinimize
+                ) { tint ->
+                    Canvas(modifier = Modifier.size(12.dp)) {
+                        drawLine(
+                            color = tint,
+                            start = Offset(0f, size.height / 2f),
+                            end = Offset(size.width, size.height / 2f),
+                            strokeWidth = 1.3.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
                     }
                 }
-                TitleActionButton(Icons.Filled.Minimize, "Küçült", false, onClick = onMinimize)
-                TitleActionButton(
-                    icon = if (window.snapMode == WindowSnapMode.MAXIMIZED) Icons.Filled.FilterNone else Icons.Filled.CropSquare,
-                    desc = "Tam ekran / Geri yükle",
-                    active = window.snapMode == WindowSnapMode.MAXIMIZED
-                ) {
-                    onSnap(WindowSnapMode.MAXIMIZED)
+
+                Box {
+                    CaptionGlyphButton(
+                        contentDescription = "Tam ekran / Geri yükle (basılı tut: yasla)",
+                        hoverColor = if (style.isLight) Color.Black.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.08f),
+                        onClick = { onSnap(WindowSnapMode.MAXIMIZED) },
+                        onLongClick = { showSnapMenu = true }
+                    ) { tint ->
+                        val isMaximized = window.snapMode == WindowSnapMode.MAXIMIZED
+                        Canvas(modifier = Modifier.size(11.dp)) {
+                            val stroke = Stroke(width = 1.25.dp.toPx())
+                            if (isMaximized) {
+                                // Overlapping restore squares
+                                drawRoundRect(
+                                    color = tint,
+                                    topLeft = Offset(size.width * 0.22f, 0f),
+                                    size = Size(size.width * 0.78f, size.height * 0.78f),
+                                    cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
+                                    style = stroke
+                                )
+                                drawRoundRect(
+                                    color = shellBg,
+                                    topLeft = Offset(0f, size.height * 0.22f),
+                                    size = Size(size.width * 0.78f, size.height * 0.78f),
+                                    cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+                                )
+                                drawRoundRect(
+                                    color = tint,
+                                    topLeft = Offset(0f, size.height * 0.22f),
+                                    size = Size(size.width * 0.78f, size.height * 0.78f),
+                                    cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
+                                    style = stroke
+                                )
+                            } else {
+                                drawRoundRect(
+                                    color = tint,
+                                    topLeft = Offset(0f, 0f),
+                                    size = size,
+                                    cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
+                                    style = stroke
+                                )
+                            }
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = showSnapMenu,
+                        onDismissRequest = { showSnapMenu = false },
+                        containerColor = style.panelBg
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Sola Yasla", color = style.textPrimary) },
+                            leadingIcon = { Icon(Icons.Filled.VerticalSplit, null, tint = style.accentLight) },
+                            onClick = {
+                                showSnapMenu = false
+                                onSnap(WindowSnapMode.SNAP_LEFT)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Sağa Yasla", color = style.textPrimary) },
+                            leadingIcon = { Icon(Icons.Filled.HorizontalSplit, null, tint = style.accentLight) },
+                            onClick = {
+                                showSnapMenu = false
+                                onSnap(WindowSnapMode.SNAP_RIGHT)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Yana Al", color = style.textPrimary) },
+                            leadingIcon = { Icon(Icons.Filled.PushPin, null, tint = style.accentLight) },
+                            onClick = {
+                                showSnapMenu = false
+                                onSnap(WindowSnapMode.DOCK_SIDE)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (window.snapMode == WindowSnapMode.MAXIMIZED) "Geri Yükle" else "Tam Ekran",
+                                    color = style.textPrimary
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    if (window.snapMode == WindowSnapMode.MAXIMIZED) Icons.Filled.FilterNone else Icons.Filled.CropSquare,
+                                    null,
+                                    tint = style.accentLight
+                                )
+                            },
+                            onClick = {
+                                showSnapMenu = false
+                                onSnap(WindowSnapMode.MAXIMIZED)
+                            }
+                        )
+                    }
                 }
-                Box(
-                    modifier = Modifier
-                        .size(width = 40.dp, height = 34.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color.Transparent)
-                        .clickable(onClick = onClose)
-                        .testTag("window_close_${window.id}"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = "Kapat",
-                        tint = style.closeRed,
-                        modifier = Modifier.size(18.dp)
-                    )
+
+                CaptionGlyphButton(
+                    contentDescription = "Kapat",
+                    hoverColor = Color(0xFFC42B1C),
+                    isClose = true,
+                    modifier = Modifier.testTag("window_close_${window.id}"),
+                    onClick = onClose
+                ) { tint ->
+                    Canvas(modifier = Modifier.size(11.dp)) {
+                        val sw = 1.3.dp.toPx()
+                        drawLine(tint, Offset(0f, 0f), Offset(size.width, size.height), sw, StrokeCap.Round)
+                        drawLine(tint, Offset(size.width, 0f), Offset(0f, size.height), sw, StrokeCap.Round)
+                    }
                 }
             }
-
-            HorizontalDivider(color = if (isFocused) style.borderActive.copy(alpha = 0.4f) else style.borderInactive)
 
             // Window Body
             Box(
@@ -194,12 +318,13 @@ fun PadDeskWindowFrame(
             ) {
                 content()
 
-                // Bottom-right resize grip when in FREE mode
+                // Subtle bottom-right diagonal resize grip when in FREE mode
                 if (window.snapMode == WindowSnapMode.FREE) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .size(28.dp)
+                            .size(48.dp)
+                            .semantics { contentDescription = "Pencereyi yeniden boyutlandır" }
                             .pointerInput(window.id) {
                                 detectDragGestures(
                                     onDragStart = { onFocus() },
@@ -211,14 +336,30 @@ fun PadDeskWindowFrame(
                                     }
                                 )
                             },
-                        contentAlignment = Alignment.Center
+                        contentAlignment = Alignment.BottomEnd
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.DragHandle,
-                            contentDescription = "Pencereyi yeniden boyutlandır",
-                            tint = style.textMuted.copy(alpha = 0.7f),
-                            modifier = Modifier.size(14.dp)
-                        )
+                        Canvas(
+                            modifier = Modifier
+                                .padding(end = 6.dp, bottom = 6.dp)
+                                .size(12.dp)
+                        ) {
+                            val gripColor = style.textMuted.copy(alpha = 0.45f)
+                            val sw = 1.2.dp.toPx()
+                            drawLine(
+                                gripColor,
+                                Offset(size.width * 0.25f, size.height),
+                                Offset(size.width, size.height * 0.25f),
+                                sw,
+                                StrokeCap.Round
+                            )
+                            drawLine(
+                                gripColor,
+                                Offset(size.width * 0.65f, size.height),
+                                Offset(size.width, size.height * 0.65f),
+                                sw,
+                                StrokeCap.Round
+                            )
+                        }
                     }
                 }
             }
@@ -226,28 +367,50 @@ fun PadDeskWindowFrame(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TitleActionButton(
-    icon: ImageVector,
-    desc: String,
-    active: Boolean,
-    onClick: () -> Unit
+private fun CaptionGlyphButton(
+    contentDescription: String,
+    hoverColor: Color,
+    isClose: Boolean = false,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    glyph: @Composable (Color) -> Unit
 ) {
     val style = LocalPadDeskStyle.current
+    val interaction = remember { MutableInteractionSource() }
+    val isHovered by interaction.collectIsHoveredAsState()
+    val isPressed by interaction.collectIsPressedAsState()
+    val active = isHovered || isPressed
+    val bg = when {
+        isPressed && isClose -> Color(0xFFB3261E)
+        active -> hoverColor
+        else -> Color.Transparent
+    }
+    val tint = when {
+        isClose && active -> Color.White
+        else -> style.textPrimary.copy(alpha = if (active) 1f else 0.82f)
+    }
+
     Box(
-        modifier = Modifier
-            .size(width = 34.dp, height = 34.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (active) style.accent.copy(alpha = 0.35f) else Color.Transparent)
-            .clickable(onClick = onClick),
+        modifier = modifier
+            .size(48.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .hoverable(interaction)
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClickLabel = contentDescription,
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+            .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = desc,
-            tint = if (active) style.accentLight else style.textSecondary,
-            modifier = Modifier.size(16.dp)
-        )
+        glyph(tint)
     }
 }
 

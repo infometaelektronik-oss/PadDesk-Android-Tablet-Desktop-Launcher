@@ -98,21 +98,21 @@ fun buildPadDeskTokens(settings: PersonalizationSettings): PadDeskStyleTokens {
             isLight = false,
             accent = accent,
             accentLight = accentLight,
-            wallpaperTop = Color(0xFF0C1424),
-            wallpaperMid = Color(0xFF182A4D),
-            wallpaperBottom = Color(0xFF0E1624),
-            wallpaperLine = Color(0xFF478BFF),
-            taskbarBg = Color(0xFF141B29).copy(alpha = alpha),
-            panelBg = Color(0xFF1A2233).copy(alpha = alpha),
-            windowBg = Color(0xFF1B2332).copy(alpha = alpha),
-            windowHeaderActive = Color(0xFF23314A).copy(alpha = (alpha + 0.04f).coerceAtMost(1f)),
-            windowHeaderInactive = Color(0xFF1A212E).copy(alpha = alpha),
-            glassSheenTop = Color.White.copy(alpha = 0.14f),
+            wallpaperTop = Color(0xFF0A162B),
+            wallpaperMid = Color(0xFF153B75),
+            wallpaperBottom = Color(0xFF091324),
+            wallpaperLine = Color(0xFF3E95FF),
+            taskbarBg = Color(0xFF0F203A).copy(alpha = (alpha * 0.96f).coerceIn(0.84f, 0.96f)),
+            panelBg = Color(0xFF132238).copy(alpha = alpha),
+            windowBg = Color(0xFF152338).copy(alpha = alpha),
+            windowHeaderActive = Color(0xFF1F3352).copy(alpha = (alpha + 0.04f).coerceAtMost(1f)),
+            windowHeaderInactive = Color(0xFF152033).copy(alpha = alpha),
+            glassSheenTop = Color.White.copy(alpha = 0.16f),
             borderActive = accent.copy(alpha = 0.85f),
-            borderInactive = Color(0xFF313E52),
+            borderInactive = Color(0xFF2E4361),
             textPrimary = Color(0xFFF4F7FB),
-            textSecondary = Color(0xFFB3C0D4),
-            textMuted = Color(0xFF7B8CA6),
+            textSecondary = Color(0xFFB3C4DC),
+            textMuted = Color(0xFF7B90B0),
             windowCorner = 14.dp,
             buttonCorner = 10.dp,
             glassEnabled = settings.glassEnabled && !settings.gameModeEnabled
@@ -252,7 +252,11 @@ fun PadDeskTheme(
     CompositionLocalProvider(LocalPadDeskStyle provides tokens) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = PadDeskTypography,
+            typography = buildPadDeskTypography(
+                fontPreset = settings.fontFamily,
+                scalePreset = settings.fontScale,
+                weightPreset = settings.fontWeight
+            ),
             shapes = PadDeskShapes,
             content = content
         )

@@ -36,6 +36,87 @@ class FileRepository(private val context: Context) {
     fun getDownloadsDirectory(): File =
         File(getRootDirectory(), "İndirilenler").apply { mkdirs() }
 
+    fun getTrashDirectory(): File =
+        File(getRootDirectory(), ".trash").apply { mkdirs() }
+
+    private fun getTrashMetaFile(): File =
+        File(getTrashDirectory(), "trash_index.txt")
+
+    suspend fun moveToTrash(source: File): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!source.exists()) error("Dosya bulunamadı")
+            val trash = getTrashDirectory()
+            val stamped = "${System.currentTimeMillis()}_${source.name}"
+            val dest = uniqueFile(trash, stamped.substringBeforeLast('.'), if (source.isFile && source.extension.isNotBlank()) ".${source.extension}" else "")
+            val moved = if (source.renameTo(dest)) {
+                true
+            } else {
+                if (source.isDirectory) source.copyRecursively(dest, overwrite = false) else source.copyTo(dest, overwrite = false)
+                source.deleteRecursively()
+            }
+            if (!moved) error("Çöp kutusuna taşınamadı")
+            val line = "${dest.absolutePath}|||${source.absolutePath}|||${source.name}|||${System.currentTimeMillis()}\n"
+            getTrashMetaFile().appendText(line)
+            dest
+        }
+    }
+
+    suspend fun listTrash(): List<com.example.model.TrashItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            val meta = getTrashMetaFile()
+            if (!meta.exists()) return@runCatching emptyList()
+            meta.readLines().mapNotNull { line ->
+                val parts = line.split("|||")
+                if (parts.size < 4) return@mapNotNull null
+                val f = File(parts[0])
+                if (!f.exists()) return@mapNotNull null
+                com.example.model.TrashItem(
+                    path = f.absolutePath,
+                    name = parts[2],
+                    originalPath = parts[1],
+                    isDirectory = f.isDirectory,
+                    sizeBytes = if (f.isFile) f.length() else 0L,
+                    deletedAtMs = parts[3].toLongOrNull() ?: f.lastModified()
+                )
+            }.sortedByDescending { it.deletedAtMs }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun restoreFromTrash(item: com.example.model.TrashItem): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val src = File(item.path)
+            val original = File(item.originalPath)
+            original.parentFile?.mkdirs()
+            val target = if (!original.exists()) original else {
+                val base = if (src.isDirectory) item.name else original.nameWithoutExtension
+                val ext = if (src.isDirectory || original.extension.isBlank()) "" else ".${original.extension}"
+                uniqueFile(original.parentFile ?: getDesktopDirectory(), base, ext)
+            }
+            if (!src.renameTo(target)) {
+                if (src.isDirectory) src.copyRecursively(target, overwrite = false) else src.copyTo(target, overwrite = false)
+                src.deleteRecursively()
+            }
+            rewriteTrashIndexExcluding(item.path)
+            target
+        }
+    }
+
+    suspend fun emptyTrash(): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val items = listTrash()
+            items.forEach { File(it.path).deleteRecursively() }
+            getTrashMetaFile().writeText("")
+            items.size
+        }
+    }
+
+    private fun rewriteTrashIndexExcluding(excludedPath: String) {
+        val meta = getTrashMetaFile()
+        if (!meta.exists()) return
+        val kept = meta.readLines().filterNot { it.startsWith("$excludedPath|||") }
+        meta.writeText(kept.joinToString("\n") + if (kept.isNotEmpty()) "\n" else "")
+    }
+
     suspend fun listDirectory(dir: File): List<FileEntry> = withContext(Dispatchers.IO) {
         runCatching {
             if (!dir.exists()) dir.mkdirs()

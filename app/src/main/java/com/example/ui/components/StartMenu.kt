@@ -358,9 +358,9 @@ private fun StartHomePane(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             listOf(
-                SystemToolType.CONTROL_PANEL to "Denetim",
+                SystemToolType.COMPUTER to "Bilgisayar",
                 SystemToolType.TERMINAL to "Terminal",
-                SystemToolType.ADRENO_GRAPHICS to "Adreno"
+                SystemToolType.GAME_MODE to "Oyun Modu"
             ).forEach { (tool, short) ->
                 Column(
                     modifier = Modifier

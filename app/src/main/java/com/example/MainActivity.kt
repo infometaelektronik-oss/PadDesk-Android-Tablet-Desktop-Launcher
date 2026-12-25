@@ -6,10 +6,12 @@ import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Bundle
 import android.view.Display
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -17,6 +19,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.DefaultLauncherHelper
 import com.example.model.ScreenRotationMode
 import com.example.ui.DesktopViewModel
 import com.example.ui.PadDeskDesktopScreen
@@ -25,6 +28,15 @@ import com.example.ui.theme.PadDeskTheme
 class MainActivity : ComponentActivity() {
 
     private val desktopViewModel: DesktopViewModel by viewModels()
+
+    private val defaultLauncherRequest = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        desktopViewModel.refreshDefaultLauncherAndFreeformStatus()
+        if (DefaultLauncherHelper.isDefaultLauncher(this)) {
+            desktopViewModel.toast("PadDesk varsayılan başlatıcı olarak ayarlandı!")
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -60,6 +72,7 @@ class MainActivity : ComponentActivity() {
                     onApplyRefreshRate = { targetHz ->
                         val actual = applyTargetRefreshRate(targetHz)
                         desktopViewModel.startMonitoring(actual, supported)
+                        desktopViewModel.applySystemRefreshRate(targetHz)
                         desktopViewModel.toast("Yenileme hızı hedefi: $actual Hz")
                     },
                     onSetWindowBrightness = { fraction ->
@@ -67,6 +80,22 @@ class MainActivity : ComponentActivity() {
                             val lp = window.attributes
                             lp.screenBrightness = fraction.coerceIn(0.05f, 1.0f)
                             window.attributes = lp
+                        }
+                    },
+                    onRequestDefaultLauncher = {
+                        runCatching {
+                            val intent = DefaultLauncherHelper.buildRequestDefaultLauncherIntent(this)
+                            defaultLauncherRequest.launch(intent)
+                        }.onFailure {
+                            DefaultLauncherHelper.openHomeSettingsFallback(this)
+                        }
+                    },
+                    onOpenImePicker = {
+                        runCatching {
+                            val imm = getSystemService(InputMethodManager::class.java)
+                            imm?.showInputMethodPicker()
+                        }.onFailure {
+                            desktopViewModel.toast("Klavye seçici açılamadı.")
                         }
                     }
                 )
@@ -78,6 +107,11 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         val supported = getSupportedRefreshRates()
         desktopViewModel.startMonitoring(currentRefreshRateHz(), supported)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        desktopViewModel.refreshDefaultLauncherAndFreeformStatus()
     }
 
     override fun onStop() {

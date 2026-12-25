@@ -1,10 +1,14 @@
 package com.example.ui
 
+import android.app.ActivityManager
 import android.app.Application
+import android.content.Context
 import android.content.pm.PackageManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AppInfoRepository
+import com.example.data.DefaultLauncherHelper
+import com.example.data.DesktopRules
 import com.example.data.FileRepository
 import com.example.data.PadDeskPreferences
 import com.example.data.ShizukuBridge
@@ -12,6 +16,7 @@ import com.example.data.SystemStatusMonitor
 import com.example.data.TelemetryMonitor
 import com.example.data.TermuxBridge
 import com.example.data.TermuxEventBus
+import com.example.model.ActionCenterTab
 import com.example.model.ClipboardPayload
 import com.example.model.ClockStylePreset
 import com.example.model.ContextMenuState
@@ -19,8 +24,12 @@ import com.example.model.ControlPanelCategory
 import com.example.model.DesktopShortcut
 import com.example.model.DesktopUiState
 import com.example.model.DesktopWindow
+import com.example.model.FKeyActionType
+import com.example.model.FKeyBinding
 import com.example.model.NewItemType
+import com.example.model.NotificationItem
 import com.example.model.PersonalizationSettings
+import com.example.model.ScreenRotationMode
 import com.example.model.ShortcutTarget
 import com.example.model.SortOrder
 import com.example.model.StartMenuTab
@@ -28,7 +37,9 @@ import com.example.model.SystemToolType
 import com.example.model.TaskbarItem
 import com.example.model.TerminalLine
 import com.example.model.TerminalMode
+import com.example.model.TrashItem
 import com.example.model.UndoAction
+import com.example.model.Win11SettingsCategory
 import com.example.model.WindowSnapMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -42,6 +53,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
 class DesktopViewModel(application: Application) : AndroidViewModel(application) {
@@ -56,6 +70,7 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
     val uiState: StateFlow<DesktopUiState> = _uiState.asStateFlow()
 
     private val lineSeq = AtomicLong(1L)
+    private val notifSeq = AtomicLong(1L)
     private val undoStack = ArrayDeque<UndoAction>()
     private var statusJob: Job? = null
     private var telemetryJob: Job? = null
@@ -64,6 +79,10 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
     private var lastRefreshHz = 60
     private var lastSupportedRates: List<Int> = listOf(60)
     private var lastNeedSeconds = false
+
+    private var preGameGlass: Boolean? = null
+    private var preGameRotation: ScreenRotationMode? = null
+    private var preGameHz: Int? = null
 
     private val shizukuPermListener = Shizuku.OnRequestPermissionResultListener { reqCode, grantResult ->
         if (reqCode == ShizukuBridge.REQUEST_CODE_SHIZUKU) {
@@ -74,14 +93,22 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
                     shizukuPermissionGranted = granted
                 )
             }
-            toast(if (granted) "Shizuku izni verildi." else "Shizuku izni reddedildi.")
+            if (granted) {
+                toast("Shizuku izni verildi.")
+                pushInAppNotification("Shizuku", "Yetki Aktif", "Freeform, 144 Hz, bildirim okuma ve Sistem UI araçları hazır.")
+                refreshDefaultLauncherAndFreeformStatus()
+                refreshNotifications()
+            } else {
+                toast("Shizuku izni reddedildi.")
+            }
         }
     }
 
     init {
         runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermListener) }
-        appendTerminalLine("PadDesk Komut Penceresi v1.0 · Mi Pad 6", TerminalLine.Kind.SYSTEM)
+        appendTerminalLine("PadDesk Komut Penceresi v2.0 · Mi Pad 6", TerminalLine.Kind.SYSTEM)
         appendTerminalLine("Komut girmek için Android Shell veya Termux modunu seçin.", TerminalLine.Kind.SYSTEM)
+        pushInAppNotification("PadDesk", "PadDesk v2 Hazır", "Tüm uygulamalar pencere modunda açılabilir. Ayarlar > Pencere Modu'ndan Freeform kilidini açın.")
 
         viewModelScope.launch {
             val initial = runCatching { prefs.settingsFlow.first() }.getOrDefault(PersonalizationSettings())
@@ -140,8 +167,24 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
             it.copy(
                 shizukuAvailable = ShizukuBridge.isBinderAvailable(),
                 shizukuPermissionGranted = ShizukuBridge.hasPermission(),
-                termuxInstalled = TermuxBridge.isInstalled(getApplication())
+                termuxInstalled = TermuxBridge.isInstalled(getApplication()),
+                isDefaultLauncher = DefaultLauncherHelper.isDefaultLauncher(getApplication())
             )
+        }
+    }
+
+    fun refreshDefaultLauncherAndFreeformStatus() {
+        val isHome = DefaultLauncherHelper.isDefaultLauncher(getApplication())
+        _uiState.update { it.copy(isDefaultLauncher = isHome) }
+        viewModelScope.launch {
+            val freeform = ShizukuBridge.isGlobalFreeformEnabled()
+            _uiState.update {
+                it.copy(
+                    shizukuAvailable = ShizukuBridge.isBinderAvailable(),
+                    shizukuPermissionGranted = ShizukuBridge.hasPermission(),
+                    isFreeformSystemEnabled = freeform
+                )
+            }
         }
     }
 
@@ -169,25 +212,33 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
                 runCatching { appRepo.loadCustomIconBitmap(uri) }
             }
 
+            val trash = runCatching { fileRepo.listTrash() }.getOrDefault(emptyList())
+
             _uiState.update { state ->
-                val merged = rebuildDesktopShortcuts(apps, files, state.settings)
+                val desktop = rebuildDesktopShortcuts(apps, files, state.settings)
+                val tools = buildToolsFolderShortcuts(apps, files, state.settings)
+                val games = buildGamesFolderShortcuts(apps, files, state.settings)
                 state.copy(
                     installedApps = apps.distinctBy { it.id },
                     desktopFiles = files.distinctBy { it.id },
-                    desktopShortcuts = merged,
+                    desktopShortcuts = desktop,
+                    toolsFolderShortcuts = tools,
+                    gamesFolderShortcuts = games,
+                    trashItems = trash,
                     isLoadingApps = false
                 )
             }
             refreshIntegrationsStatus()
+            refreshDefaultLauncherAndFreeformStatus()
         }
     }
 
-    private fun rebuildDesktopShortcuts(
+    private fun enrichShortcuts(
         apps: List<DesktopShortcut>,
         files: List<DesktopShortcut>,
         settings: PersonalizationSettings
     ): List<DesktopShortcut> {
-        val raw = (apps + files)
+        return (apps + files)
             .distinctBy { it.id }
             .map { sc ->
                 val customName = settings.customAppNames[sc.id]
@@ -200,8 +251,13 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
                     customIconUri = customUri,
                     appIcon = customBmp ?: sc.appIcon
                 )
-            }.filter { settings.showHiddenApps || it.id !in settings.hiddenShortcutIds }
+            }
+    }
 
+    private fun sortShortcuts(
+        raw: List<DesktopShortcut>,
+        settings: PersonalizationSettings
+    ): List<DesktopShortcut> {
         return when (settings.sortOrder) {
             SortOrder.NAME -> raw.sortedBy { it.label.lowercase() }
             SortOrder.TYPE -> raw.sortedWith(
@@ -223,13 +279,56 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun rebuildDesktopShortcuts(
+        apps: List<DesktopShortcut>,
+        files: List<DesktopShortcut>,
+        settings: PersonalizationSettings
+    ): List<DesktopShortcut> {
+        val enriched = enrichShortcuts(apps, files, settings)
+            .filter { settings.showHiddenApps || it.id !in settings.hiddenShortcutIds }
+            .filter { sc ->
+                if (settings.showAllAppsOnDesktop) {
+                    true
+                } else {
+                    DesktopRules.matchesDesktopPinned(sc) || sc.id in settings.customDesktopPinnedIds
+                }
+            }
+        return sortShortcuts(enriched, settings)
+    }
+
+    private fun buildToolsFolderShortcuts(
+        apps: List<DesktopShortcut>,
+        files: List<DesktopShortcut>,
+        settings: PersonalizationSettings
+    ): List<DesktopShortcut> {
+        val enriched = enrichShortcuts(apps, files, settings)
+            .filter { sc ->
+                val isDesktopRootTool = sc.target is ShortcutTarget.SystemTool &&
+                    sc.target.tool in DesktopRules.DESKTOP_SYSTEM_TOOLS
+                !isDesktopRootTool && (DesktopRules.matchesToolsFolder(sc) || sc.id in settings.customToolsFolderIds)
+            }
+        return sortShortcuts(enriched, settings)
+    }
+
+    private fun buildGamesFolderShortcuts(
+        apps: List<DesktopShortcut>,
+        files: List<DesktopShortcut>,
+        settings: PersonalizationSettings
+    ): List<DesktopShortcut> {
+        val enriched = enrichShortcuts(apps, files, settings)
+            .filter { DesktopRules.matchesGamesFolder(it) }
+        return sortShortcuts(enriched, settings)
+    }
+
     fun updateSettings(transform: (PersonalizationSettings) -> PersonalizationSettings) {
         val current = _uiState.value.settings
         val updated = transform(current)
         _uiState.update { state ->
             state.copy(
                 settings = updated,
-                desktopShortcuts = rebuildDesktopShortcuts(state.installedApps, state.desktopFiles, updated)
+                desktopShortcuts = rebuildDesktopShortcuts(state.installedApps, state.desktopFiles, updated),
+                toolsFolderShortcuts = buildToolsFolderShortcuts(state.installedApps, state.desktopFiles, updated),
+                gamesFolderShortcuts = buildGamesFolderShortcuts(state.installedApps, state.desktopFiles, updated)
             )
         }
         if (updated.clockStyle != current.clockStyle) {
@@ -238,15 +337,40 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { prefs.save(updated) }
     }
 
+    fun togglePinToDesktop(shortcutId: String) {
+        val exists = shortcutId in _uiState.value.settings.customDesktopPinnedIds
+        updateSettings { s ->
+            val next = if (exists) s.customDesktopPinnedIds - shortcutId else s.customDesktopPinnedIds + shortcutId
+            s.copy(customDesktopPinnedIds = next)
+        }
+        toast(if (exists) "Masaüstünden kaldırıldı." else "Masaüstüne sabitlendi.")
+    }
+
+    fun toggleToolsFolderMember(shortcutId: String) {
+        val exists = shortcutId in _uiState.value.settings.customToolsFolderIds
+        updateSettings { s ->
+            val next = if (exists) s.customToolsFolderIds - shortcutId else s.customToolsFolderIds + shortcutId
+            s.copy(customToolsFolderIds = next)
+        }
+        toast(if (exists) "Araçlar klasöründen çıkarıldı." else "Araçlar klasörüne eklendi.")
+    }
+
+    // ---- Shizuku / System UI / Freeform / Refresh Rate / IME ----
+
     fun applySystemClockBlacklist(hide: Boolean) {
         viewModelScope.launch {
             if (!ShizukuBridge.hasPermission()) {
                 toast("Sistem saati için Shizuku izni gerekli. Uygulama içi gizleme aktif.")
                 return@launch
             }
-            val res = ShizukuBridge.setClockHiddenInStatusBar(hide)
+            val nextBlacklist = if (hide) {
+                _uiState.value.settings.iconBlacklist + "clock"
+            } else {
+                _uiState.value.settings.iconBlacklist - "clock"
+            }
+            val res = ShizukuBridge.setIconBlacklist(nextBlacklist)
             if (res.exitCode == 0) {
-                updateSettings { it.copy(hideSystemClockViaBlacklist = hide) }
+                updateSettings { it.copy(hideSystemClockViaBlacklist = hide, iconBlacklist = nextBlacklist) }
                 toast(if (hide) "Üst sistem saati gizlendi." else "Üst sistem saati geri getirildi.")
             } else {
                 toast("Ayar uygulanamadı: ${res.stderr.ifBlank { "Hata ${res.exitCode}" }}")
@@ -254,10 +378,379 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun enableGlobalFreeform() {
+        viewModelScope.launch {
+            if (!ShizukuBridge.hasPermission()) {
+                toast("Tüm uygulamalar için Freeform kilidini açmaya Shizuku izni gerekir.")
+                return@launch
+            }
+            val res = ShizukuBridge.enableGlobalFreeformSupport()
+            if (res.exitCode == 0) {
+                _uiState.update { it.copy(isFreeformSystemEnabled = true) }
+                toast("Freeform kilidi açıldı! Birçok uygulamada yeniden başlatma gerekebilir.")
+                pushInAppNotification("Freeform", "Pencere Modu Etkin", "enable_freeform_support ve force_resizable_activities açıldı.")
+            } else {
+                toast("Freeform etkinleştirilemedi: ${res.stderr.ifBlank { "Hata ${res.exitCode}" }}")
+            }
+        }
+    }
+
+    fun applySystemRefreshRate(hz: Int) {
+        viewModelScope.launch {
+            if (!ShizukuBridge.hasPermission()) return@launch
+            val res = ShizukuBridge.setSystemRefreshRate(hz)
+            if (res.exitCode == 0) {
+                toast("Sistem yenileme hızı $hz Hz olarak ayarlandı.")
+            }
+        }
+    }
+
+    fun applyIconBlacklist(items: Set<String>) {
+        viewModelScope.launch {
+            if (!ShizukuBridge.hasPermission()) {
+                toast("Durum çubuğu kara listesi için Shizuku izni gerekli.")
+                return@launch
+            }
+            val res = ShizukuBridge.setIconBlacklist(items)
+            toast(if (res.exitCode == 0) "Durum çubuğu simgeleri güncellendi." else "Uygulanamadı: ${res.stderr}")
+        }
+    }
+
+    fun applyAnimScale(scale: Float) {
+        viewModelScope.launch {
+            if (!ShizukuBridge.hasPermission()) {
+                toast("Animasyon hızı için Shizuku izni gerekli.")
+                return@launch
+            }
+            val res = ShizukuBridge.setAnimationScale(scale)
+            toast(if (res.exitCode == 0) "Animasyon ölçeği ${scale}x yapıldı." else "Uygulanamadı: ${res.stderr}")
+        }
+    }
+
+    fun applyNavBarHide(hide: Boolean) {
+        viewModelScope.launch {
+            if (!ShizukuBridge.hasPermission()) {
+                toast("Gezinme çubuğu ayarı için Shizuku izni gerekli.")
+                return@launch
+            }
+            val res = ShizukuBridge.setNavBarGestureHide(hide)
+            toast(if (res.exitCode == 0) (if (hide) "Alt gezinme çubuğu gizlendi." else "Alt gezinme çubuğu geri getirildi.") else "Uygulanamadı.")
+        }
+    }
+
+    fun applyDpi(dpi: Int?) {
+        viewModelScope.launch {
+            if (!ShizukuBridge.hasPermission()) {
+                toast("DPI ölçekleme için Shizuku izni gerekli.")
+                return@launch
+            }
+            val res = ShizukuBridge.setDisplayDensity(dpi)
+            toast(if (res.exitCode == 0) (if (dpi == null) "DPI varsayılana sıfırlandı." else "Ekran DPI: $dpi") else "DPI değiştirilemedi.")
+        }
+    }
+
+    fun restoreStockSystemUi() {
+        viewModelScope.launch {
+            if (!ShizukuBridge.hasPermission()) {
+                updateSettings {
+                    it.copy(
+                        hideTopStatusBar = false,
+                        iconBlacklist = emptySet(),
+                        animationScale = 1.0f,
+                        hideNavBarGestureMode = false,
+                        customDpiOverride = null
+                    )
+                }
+                toast("Uygulama içi ayarlar sıfırlandı. Sistem genel sıfırlama için Shizuku gerekir.")
+                return@launch
+            }
+            val res = ShizukuBridge.restoreStockSystemUi()
+            if (res.exitCode == 0) {
+                updateSettings {
+                    it.copy(
+                        hideTopStatusBar = false,
+                        hideSystemClockViaBlacklist = false,
+                        iconBlacklist = emptySet(),
+                        animationScale = 1.0f,
+                        hideNavBarGestureMode = false,
+                        customDpiOverride = null
+                    )
+                }
+                toast("Tüm Sistem UI ayarları varsayılana döndürüldü.")
+            } else {
+                toast("Sıfırlama başarısız: ${res.stderr}")
+            }
+        }
+    }
+
+    fun setDefaultHomeViaShizuku() {
+        viewModelScope.launch {
+            if (!ShizukuBridge.hasPermission()) {
+                toast("Zorla varsayılan yapmak için Shizuku izni gerekir.")
+                return@launch
+            }
+            val comp = DefaultLauncherHelper.getHomeComponentName(getApplication())
+            val res = ShizukuBridge.setDefaultHomeViaShell(comp)
+            refreshDefaultLauncherAndFreeformStatus()
+            toast(if (res.exitCode == 0) "PadDesk varsayılan başlatıcı olarak ayarlandı!" else "Ayarlanamadı: ${res.stderr}")
+        }
+    }
+
+    fun enableSystemIme() {
+        viewModelScope.launch {
+            val pkg = getApplication<Application>().packageName
+            val imeId = "$pkg/com.example.ime.PadDeskInputMethodService"
+            if (!ShizukuBridge.hasPermission()) {
+                toast("Sistem klavyesini otomatik seçmek için Shizuku gerekir. Android klavye ayarlarından açabilirsiniz.")
+                return@launch
+            }
+            val res = ShizukuBridge.enableAndSelectIme(imeId)
+            toast(if (res.exitCode == 0) "PadDesk Klavye etkinleştirildi ve seçildi!" else "IME hatası: ${res.stderr}")
+        }
+    }
+
+    fun expandNotifications() {
+        viewModelScope.launch {
+            if (!ShizukuBridge.hasPermission()) {
+                toast("Sistem bildirim panelini açmak için Shizuku izni gerekir.")
+                return@launch
+            }
+            ShizukuBridge.expandNotifications()
+        }
+    }
+
+    fun expandQuickSettings() {
+        viewModelScope.launch {
+            if (!ShizukuBridge.hasPermission()) {
+                toast("Hızlı ayarlar panelini açmak için Shizuku izni gerekir.")
+                return@launch
+            }
+            ShizukuBridge.expandQuickSettings()
+        }
+    }
+
     fun requestShizukuPermission() {
         val started = ShizukuBridge.requestPermission()
         if (!started) {
             toast("Shizuku çalışmıyor. Kurulum rehberi için Komut Penceresi'ni açın.")
+        }
+    }
+
+    // ---- Notifications ----
+
+    fun selectActionCenterTab(tab: ActionCenterTab) {
+        _uiState.update { it.copy(actionCenterTab = tab) }
+        if (tab == ActionCenterTab.NOTIFICATIONS) refreshNotifications()
+    }
+
+    fun refreshNotifications() {
+        viewModelScope.launch {
+            val sys = ShizukuBridge.readActiveNotifications()
+            _uiState.update { state ->
+                val merged = (state.inAppNotifications + sys)
+                    .distinctBy { it.id }
+                    .take(50)
+                state.copy(notifications = merged)
+            }
+        }
+    }
+
+    fun pushInAppNotification(appName: String, title: String, text: String) {
+        val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+        val item = NotificationItem(
+            id = "local_${notifSeq.getAndIncrement()}",
+            appName = appName,
+            title = title,
+            text = text,
+            timestampText = fmt.format(Date()),
+            isSystem = false
+        )
+        _uiState.update { state ->
+            val inApp = (listOf(item) + state.inAppNotifications).take(20)
+            val sysOnly = state.notifications.filter { it.isSystem }
+            state.copy(inAppNotifications = inApp, notifications = inApp + sysOnly)
+        }
+    }
+
+    fun clearInAppNotifications() {
+        _uiState.update { state ->
+            val sysOnly = state.notifications.filter { it.isSystem }
+            state.copy(inAppNotifications = emptyList(), notifications = sysOnly)
+        }
+        toast("PadDesk bildirimleri temizlendi.")
+    }
+
+    // ---- Game Mode & RAM Cleanup ----
+
+    fun toggleGameMode(enabled: Boolean) {
+        val settings = _uiState.value.settings
+        val gm = settings.gameModeConfig
+        if (enabled) {
+            preGameGlass = settings.glassEnabled
+            preGameRotation = settings.rotationMode
+            preGameHz = settings.targetRefreshRateHz
+
+            updateSettings { s ->
+                s.copy(
+                    gameModeEnabled = true,
+                    targetRefreshRateHz = gm.lockRefreshRateHz,
+                    glassEnabled = if (gm.disableGlassEffects) false else s.glassEnabled,
+                    rotationMode = if (gm.lockLandscape) ScreenRotationMode.LANDSCAPE else s.rotationMode
+                )
+            }
+            applySystemRefreshRate(gm.lockRefreshRateHz)
+            if (gm.autoCleanRamOnEnable) cleanRamNow()
+            pushInAppNotification(
+                "Oyun Modu",
+                "Oyun Modu Aktif (${gm.lockRefreshRateHz} Hz)",
+                if (gm.enableDndHint) "Rahatsız Etme modunu açmanız önerilir." else "Performans profili uygulandı."
+            )
+            toast("Oyun Modu aktif! (${gm.lockRefreshRateHz} Hz)")
+        } else {
+            val restoreGlass = preGameGlass ?: true
+            val restoreRot = preGameRotation ?: ScreenRotationMode.AUTO
+            val restoreHz = preGameHz ?: 120
+            updateSettings { s ->
+                s.copy(
+                    gameModeEnabled = false,
+                    glassEnabled = restoreGlass,
+                    rotationMode = restoreRot,
+                    targetRefreshRateHz = restoreHz
+                )
+            }
+            applySystemRefreshRate(restoreHz)
+            preGameGlass = null
+            preGameRotation = null
+            preGameHz = null
+            toast("Oyun Modu kapatıldı.")
+        }
+    }
+
+    fun cleanRamNow() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ctx = getApplication<Application>()
+            val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return@launch
+            val before = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }.availMem
+            val protectedPkgs = _uiState.value.settings.gameModeConfig.protectedPackages + ctx.packageName
+            val installedPkgs = _uiState.value.installedApps
+                .mapNotNull { (it.target as? ShortcutTarget.AndroidApp)?.packageName }
+                .filter { it !in protectedPkgs }
+                .distinct()
+
+            installedPkgs.forEach { pkg ->
+                runCatching { am.killBackgroundProcesses(pkg) }
+            }
+            delay(250)
+            val after = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }.availMem
+            val freedMb = ((after - before) / (1024L * 1024L)).coerceAtLeast(0L)
+            val snap = telemetryMonitor.sample(_uiState.value.shizukuPermissionGranted)
+            _uiState.update { it.copy(telemetry = snap) }
+            val msg = if (freedMb > 0) "RAM temizlendi: ~$freedMb MB boşaltıldı." else "Arka plan bellek önbelleği temizlendi."
+            toast(msg)
+            pushInAppNotification("Oyun Modu", "RAM Temizliği", msg)
+        }
+    }
+
+    // ---- Trash / Recycle Bin ----
+
+    fun refreshTrash() {
+        viewModelScope.launch {
+            val trash = runCatching { fileRepo.listTrash() }.getOrDefault(emptyList())
+            _uiState.update { it.copy(trashItems = trash) }
+        }
+    }
+
+    fun moveShortcutToTrash(shortcut: DesktopShortcut) {
+        val filePath = (shortcut.target as? ShortcutTarget.DesktopFile)?.path ?: return
+        viewModelScope.launch {
+            fileRepo.moveToTrash(File(filePath))
+                .onSuccess {
+                    toast("'${shortcut.label}' Çöp Kutusuna taşındı.")
+                    refreshAll()
+                }
+                .onFailure { toast("Çöp Kutusuna taşınamadı: ${it.message}") }
+        }
+    }
+
+    fun restoreTrashItem(item: TrashItem) {
+        viewModelScope.launch {
+            fileRepo.restoreFromTrash(item)
+                .onSuccess {
+                    toast("'${item.name}' geri yüklendi.")
+                    refreshAll()
+                }
+                .onFailure { toast("Geri yüklenemedi: ${it.message}") }
+        }
+    }
+
+    fun emptyTrash() {
+        viewModelScope.launch {
+            fileRepo.emptyTrash()
+                .onSuccess { count ->
+                    toast("Çöp Kutusu boşaltıldı ($count öğe silindi).")
+                    refreshTrash()
+                }
+                .onFailure { toast("Boşaltılamadı: ${it.message}") }
+        }
+    }
+
+    // ---- Keyboard & Ctrl+Alt+Del ----
+
+    fun toggleKeyboard() {
+        _uiState.update { it.copy(isKeyboardOpen = !it.isKeyboardOpen, contextMenu = null) }
+    }
+
+    fun closeKeyboard() {
+        _uiState.update { it.copy(isKeyboardOpen = false) }
+    }
+
+    fun openCtrlAltDelDialog() {
+        _uiState.update { it.copy(isCtrlAltDelOpen = true, isStartMenuOpen = false, isActionCenterOpen = false, contextMenu = null) }
+    }
+
+    fun closeCtrlAltDelDialog() {
+        _uiState.update { it.copy(isCtrlAltDelOpen = false) }
+    }
+
+    fun addClipboardHistory(text: String) {
+        val clean = text.trim()
+        if (clean.isBlank()) return
+        _uiState.update { s ->
+            s.copy(clipboardHistory = (listOf(clean) + s.clipboardHistory.filterNot { it == clean }).take(8))
+        }
+    }
+
+    fun handleFKeyBinding(binding: FKeyBinding) {
+        when (binding.actionType) {
+            FKeyActionType.LAUNCHER_TOOL -> {
+                if (binding.payload == "reload") {
+                    refreshAll()
+                    toast("Masaüstü yenilendi.")
+                } else {
+                    val tool = SystemToolType.entries.firstOrNull { it.id == binding.payload }
+                    if (tool != null) openSystemWindow(tool)
+                }
+            }
+            FKeyActionType.GO_HOME -> {
+                dismissOverlays()
+                closeKeyboard()
+            }
+            FKeyActionType.SHELL_COMMAND -> {
+                openSystemWindow(SystemToolType.TERMINAL, initialTerminalCommand = binding.payload)
+            }
+            FKeyActionType.INSERT_TEXT -> {
+                addClipboardHistory(binding.payload)
+                toast("Panoya eklendi: ${binding.payload}")
+            }
+            FKeyActionType.SHORTCUT_COMBO -> {
+                when (binding.payload.uppercase()) {
+                    "CTRL+C" -> toast("Kopyala kısayolu tetiklendi")
+                    "CTRL+V" -> pasteClipboard()
+                    "CTRL+Z" -> performUndo()
+                    "CTRL+A" -> toast("Tümünü seç kısayolu")
+                }
+            }
+            FKeyActionType.NONE -> Unit
         }
     }
 
@@ -295,13 +788,19 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun toggleActionCenter() {
+    fun toggleActionCenter(tab: ActionCenterTab? = null) {
         _uiState.update {
+            val targetTab = tab ?: it.actionCenterTab
+            val opening = !it.isActionCenterOpen || (tab != null && it.actionCenterTab != tab)
             it.copy(
-                isActionCenterOpen = !it.isActionCenterOpen,
+                isActionCenterOpen = opening,
+                actionCenterTab = if (opening) targetTab else it.actionCenterTab,
                 isStartMenuOpen = false,
                 contextMenu = null
             )
+        }
+        if (tab == ActionCenterTab.NOTIFICATIONS || (_uiState.value.isActionCenterOpen && _uiState.value.actionCenterTab == ActionCenterTab.NOTIFICATIONS)) {
+            refreshNotifications()
         }
     }
 
@@ -352,7 +851,11 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
             }
             is ShortcutTarget.AndroidApp -> {
                 val settings = _uiState.value.settings
-                val useFreeform = forceFreeform ?: settings.freeformAppPackages.contains(target.packageName)
+                val useFreeform = forceFreeform ?: if (settings.globalFreeformEnabled) {
+                    target.packageName !in settings.fullscreenExceptionPackages
+                } else {
+                    target.packageName in settings.freeformAppPackages
+                }
                 val snapMode = settings.appSnapModes[target.packageName] ?: WindowSnapMode.FREE
                 viewModelScope.launch {
                     val ok = appRepo.launchAndroidApp(
@@ -404,6 +907,7 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
                 contextMenu = null
             )
         }
+        addClipboardHistory(shortcut.label)
         toast(if (isCut) "'${shortcut.label}' kesildi." else "'${shortcut.label}' kopyalandı.")
     }
 
@@ -570,11 +1074,18 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
     fun openSystemWindow(
         tool: SystemToolType,
         initialCategory: ControlPanelCategory? = null,
+        initialSettingsCategory: Win11SettingsCategory? = null,
         initialTerminalCommand: String? = null
     ) {
-        val title = getApplication<Application>().getString(tool.labelRes)
+        if (tool == SystemToolType.NOTIFICATIONS) {
+            toggleActionCenter(ActionCenterTab.NOTIFICATIONS)
+            return
+        }
+        val effectiveTool = if (tool == SystemToolType.NETWORK) SystemToolType.CONTROL_PANEL else tool
+        val effectiveCat = if (tool == SystemToolType.NETWORK) ControlPanelCategory.NETWORK else initialCategory
+        val title = getApplication<Application>().getString(effectiveTool.labelRes)
         _uiState.update { state ->
-            val existing = state.openWindows.firstOrNull { it.tool == tool }
+            val existing = state.openWindows.firstOrNull { it.tool == effectiveTool }
             val nextZ = ++zCounter
             val windows = if (existing != null) {
                 state.openWindows.map { w ->
@@ -582,23 +1093,40 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
                         w.copy(
                             isMinimized = false,
                             zIndex = nextZ,
-                            initialCategory = initialCategory ?: w.initialCategory,
+                            initialCategory = effectiveCat ?: w.initialCategory,
+                            initialSettingsCategory = initialSettingsCategory ?: w.initialSettingsCategory,
                             initialTerminalCommand = initialTerminalCommand ?: w.initialTerminalCommand
                         )
                     } else w
                 }
             } else {
                 val offset = (state.openWindows.size % 5) * 26f
+                val defaultW = when (effectiveTool) {
+                    SystemToolType.APPS -> 780f
+                    SystemToolType.SETTINGS -> 760f
+                    SystemToolType.GAMES_FOLDER -> 740f
+                    SystemToolType.PERSONALIZE, SystemToolType.CONTROL_PANEL -> 720f
+                    SystemToolType.SYSTEM_UI -> 700f
+                    SystemToolType.GAME_MODE -> 680f
+                    else -> 660f
+                }
+                val defaultH = when (effectiveTool) {
+                    SystemToolType.APPS -> 500f
+                    SystemToolType.GAMES_FOLDER -> 470f
+                    SystemToolType.SETTINGS, SystemToolType.GAME_MODE, SystemToolType.SYSTEM_UI -> 480f
+                    else -> 440f
+                }
                 state.openWindows + DesktopWindow(
-                    id = tool.id,
+                    id = effectiveTool.id,
                     title = title,
-                    tool = tool,
-                    xDp = 64f + offset,
-                    yDp = 28f + offset,
-                    widthDp = if (tool == SystemToolType.PERSONALIZE || tool == SystemToolType.CONTROL_PANEL) 720f else 660f,
-                    heightDp = 440f,
+                    tool = effectiveTool,
+                    xDp = 56f + offset,
+                    yDp = 24f + offset,
+                    widthDp = defaultW,
+                    heightDp = defaultH,
                     zIndex = nextZ,
-                    initialCategory = initialCategory,
+                    initialCategory = effectiveCat,
+                    initialSettingsCategory = initialSettingsCategory,
                     initialTerminalCommand = initialTerminalCommand
                 )
             }
@@ -610,6 +1138,10 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
                 contextMenu = null,
                 isAeroPeekActive = false
             )
+        }
+        if (effectiveTool == SystemToolType.RECYCLE_BIN) refreshTrash()
+        if (effectiveTool == SystemToolType.SETTINGS || effectiveTool == SystemToolType.SYSTEM_UI) {
+            refreshDefaultLauncherAndFreeformStatus()
         }
         if (initialTerminalCommand != null) {
             runTerminalCommand(initialTerminalCommand, TerminalMode.SHELL)
@@ -772,11 +1304,11 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // ---- Task Manager Telemetry ----
+    // ---- Task Manager / Game Mode Telemetry ----
 
     private fun updateTelemetryPollingState() {
         val active = _uiState.value.openWindows.any {
-            it.tool == SystemToolType.TASK_MANAGER && !it.isMinimized
+            (it.tool == SystemToolType.TASK_MANAGER || it.tool == SystemToolType.GAME_MODE || it.tool == SystemToolType.COMPUTER || it.tool == SystemToolType.SETTINGS) && !it.isMinimized
         }
         if (active) {
             if (telemetryJob == null || telemetryJob?.isActive != true) {
@@ -807,6 +1339,7 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
 
     fun runPowerAction(action: String) {
         dismissOverlays()
+        closeCtrlAltDelDialog()
         if (action == "reload") {
             refreshAll()
             toast("Masaüstü yenilendi.")

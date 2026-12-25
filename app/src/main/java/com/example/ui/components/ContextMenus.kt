@@ -103,7 +103,10 @@ fun PadDeskContextMenu(
     onEditIcon: (DesktopShortcut) -> Unit,
     onHide: (DesktopShortcut) -> Unit,
     onAppInfo: (String) -> Unit,
-    onUninstall: (String) -> Unit
+    onUninstall: (String) -> Unit,
+    onTogglePinDesktop: (String) -> Unit = {},
+    onToggleToolsFolder: (String) -> Unit = {},
+    onMoveFileToTrash: (DesktopShortcut) -> Unit = {}
 ) {
     val style = LocalPadDeskStyle.current
     var subMenu by remember(state) { mutableStateOf(DesktopSubMenu.NONE) }
@@ -132,6 +135,7 @@ fun PadDeskContextMenu(
                 val target = state.targetShortcut
                 if (target != null) {
                     val isApp = target.target is ShortcutTarget.AndroidApp
+                    val isFile = target.target is ShortcutTarget.DesktopFile
                     MenuActionRow(Icons.AutoMirrored.Filled.OpenInNew, "Aç") { onOpenShortcut(target, null) }
                     if (isApp) {
                         MenuActionRow(Icons.Filled.Window, "Pencere Modunda (Freeform) Aç") { onOpenShortcut(target, true) }
@@ -144,7 +148,25 @@ fun PadDeskContextMenu(
                     MenuActionRow(Icons.Filled.ContentCopy, "Kopyala") { onCopy(target, false) }
                     MenuActionRow(Icons.Filled.DriveFileRenameOutline, "Adını Değiştir") { onRename(target) }
                     MenuActionRow(Icons.Filled.Image, "Simgesini Değiştir") { onEditIcon(target) }
+                    if (isApp) {
+                        val isPinned = target.id in settings.customDesktopPinnedIds
+                        val isInTools = target.id in settings.customToolsFolderIds
+                        MenuActionRow(Icons.Filled.GridView, if (isPinned) "Masaüstünden Kaldır" else "Masaüstüne Sabitle") {
+                            onDismiss()
+                            onTogglePinDesktop(target.id)
+                        }
+                        MenuActionRow(Icons.Filled.Folder, if (isInTools) "Araçlar'dan Çıkar" else "Araçlar Klasörüne Ekle") {
+                            onDismiss()
+                            onToggleToolsFolder(target.id)
+                        }
+                    }
                     MenuDivider()
+                    if (isFile) {
+                        MenuActionRow(Icons.Filled.Delete, "Çöp Kutusuna Taşı", style.closeRed) {
+                            onDismiss()
+                            onMoveFileToTrash(target)
+                        }
+                    }
                     if (target.target is ShortcutTarget.AndroidApp) {
                         MenuActionRow(Icons.Filled.Info, "Uygulama Bilgisi") {
                             onDismiss()

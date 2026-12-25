@@ -11,6 +11,10 @@ enum class PadDeskThemePreset(val id: String, val displayName: String, val descr
 }
 
 enum class IconPackStyle(val id: String, val displayName: String, val description: String) {
+    FLUENT_3D("fluent_3d", "Windows 11 Fluent 3D", "Katmanlı parlak renkli modern Windows 11 simgeleri"),
+    ALIENWARE_INVADER("alienware_invader", "Alienware Invader", "Krom gümüş, obsidyen siyah ve neon camgöbeği simgeler"),
+    VIVID_GLASS("vivid_glass", "Canlı Cam 3D", "Koyu lacivert, parlak elektrik mavi ve mor derin 3D simgeler"),
+    SOFT_FROST("soft_frost", "Yumuşak Buz", "Ferah pastel mavi, inci beyazı ve mat gümüş simgeler"),
     PADDESK_NEON("paddesk_neon", "PadDesk Neon", "Koyu çerçeve ve neon/mavi kenar çizgisi"),
     WIN11_ROUND("win11_round", "Windows 11 Yuvarlak", "Renkli dolgulu yuvarlak rozetler"),
     WIN10_FLAT("win10_flat", "Windows 10 Düz", "Keskin kare ve minimal kontur"),
@@ -25,6 +29,29 @@ enum class AccentPreset(val id: String, val displayName: String, val colorHex: L
     VIOLET_NIGHT("violet", "Mor Gece", 0xFF7C4DFF),
     AMBER_GOLD("amber", "Kehribar", 0xFFFFB300),
     CRIMSON("crimson", "Kızıl", 0xFFE53935)
+}
+
+enum class FontFamilyPreset(val id: String, val displayName: String, val previewText: String) {
+    INTER("inter", "Inter (Varsayılan)", "Temiz ve dengeli modern arayüz"),
+    PLUS_JAKARTA("jakarta", "Plus Jakarta Sans", "Yumuşak Windows 11 tarzı"),
+    SPACE_GROTESK("space", "Space Grotesk", "Teknik ve keskin karakterli"),
+    OUTFIT("outfit", "Outfit", "Yuvarlak ve ferah görünüm"),
+    JETBRAINS_MONO("jetbrains", "JetBrains Mono", "Kod ve geliştirici stili"),
+    ROBOTO_MONO("roboto_mono", "Roboto Mono", "Klasik sabit genişlikli terminal")
+}
+
+enum class FontScalePreset(val id: String, val displayName: String, val multiplier: Float) {
+    SMALL("small", "Küçük", 0.90f),
+    NORMAL("normal", "Normal", 1.00f),
+    LARGE("large", "Büyük", 1.12f),
+    XLARGE("xlarge", "Çok Büyük", 1.24f)
+}
+
+enum class FontWeightPreset(val id: String, val displayName: String, val weightDelta: Int) {
+    LIGHT("light", "İnce", -100),
+    REGULAR("regular", "Normal", 0),
+    MEDIUM("medium", "Orta", 100),
+    BOLD("bold", "Kalın", 200)
 }
 
 enum class ClockStylePreset(val id: String, val displayName: String) {
@@ -63,31 +90,112 @@ enum class ScreenRotationMode(val id: String, val displayName: String) {
     PORTRAIT("portrait", "Dikey")
 }
 
+enum class KeyboardThemePreset(val id: String, val displayName: String) {
+    WIN11_FROST("win11_frost", "Windows 11 Buzlu"),
+    AERO_GLASS("aero_glass", "Aero Glass Mavi"),
+    NEON_PADDESK("neon_paddesk", "PadDesk Neon Gece"),
+    MECHANICAL_DARK("mech_dark", "Mekanik Koyu"),
+    CLASSIC_LIGHT("light", "Klasik Açık"),
+    TERMINAL_GREEN("term_green", "Terminal Yeşil")
+}
+
+enum class KeyboardLayoutMode(val id: String, val displayName: String) {
+    TR_Q("tr_q", "Türkçe Q"),
+    EN_US("en_us", "İngilizce US")
+}
+
+enum class FKeyActionType(val id: String, val displayName: String) {
+    NONE("none", "Boş"),
+    LAUNCHER_TOOL("tool", "PadDesk Aracı Aç"),
+    SHORTCUT_COMBO("combo", "Klavye Kısayolu"),
+    INSERT_TEXT("text", "Metin Yazdır"),
+    SHELL_COMMAND("shell", "Shell Komutu"),
+    GO_HOME("home", "Launcher'a Dön")
+}
+
+@Immutable
+data class FKeyBinding(
+    val key: String, // "F1".."F12"
+    val label: String,
+    val actionType: FKeyActionType,
+    val payload: String
+)
+
+fun defaultFKeyBindings(): List<FKeyBinding> = listOf(
+    FKeyBinding("F1", "Ayarlar", FKeyActionType.LAUNCHER_TOOL, "sys_settings"),
+    FKeyBinding("F2", "Kopyala", FKeyActionType.SHORTCUT_COMBO, "CTRL+C"),
+    FKeyBinding("F3", "Yapıştır", FKeyActionType.SHORTCUT_COMBO, "CTRL+V"),
+    FKeyBinding("F4", "Seç Tümü", FKeyActionType.SHORTCUT_COMBO, "CTRL+A"),
+    FKeyBinding("F5", "Yenile", FKeyActionType.LAUNCHER_TOOL, "reload"),
+    FKeyBinding("F6", "Terminal", FKeyActionType.LAUNCHER_TOOL, "sys_terminal"),
+    FKeyBinding("F7", "Dosyalar", FKeyActionType.LAUNCHER_TOOL, "sys_documents"),
+    FKeyBinding("F8", "Oyun Modu", FKeyActionType.LAUNCHER_TOOL, "sys_game_mode"),
+    FKeyBinding("F9", "Görev Y.", FKeyActionType.LAUNCHER_TOOL, "sys_task_manager"),
+    FKeyBinding("F10", "Geri Al", FKeyActionType.SHORTCUT_COMBO, "CTRL+Z"),
+    FKeyBinding("F11", "Sistem UI", FKeyActionType.LAUNCHER_TOOL, "sys_system_ui"),
+    FKeyBinding("F12", "Ana Ekran", FKeyActionType.GO_HOME, "")
+)
+
+@Immutable
+data class GameModeConfig(
+    val lockRefreshRateHz: Int = 144,
+    val disableGlassEffects: Boolean = true,
+    val autoCleanRamOnEnable: Boolean = true,
+    val lockLandscape: Boolean = true,
+    val enableDndHint: Boolean = true,
+    val lockBrightnessFraction: Float? = null,
+    val protectedPackages: Set<String> = emptySet(),
+    val killTargetPackages: Set<String> = emptySet()
+)
+
 @Immutable
 data class PersonalizationSettings(
-    val themePreset: PadDeskThemePreset = PadDeskThemePreset.PADDESK_NEON,
-    val iconPack: IconPackStyle = IconPackStyle.PADDESK_NEON,
+    val themePreset: PadDeskThemePreset = PadDeskThemePreset.WIN11_FROST,
+    val iconPack: IconPackStyle = IconPackStyle.FLUENT_3D,
     val accent: AccentPreset = AccentPreset.ELECTRIC_BLUE,
+    val fontFamily: FontFamilyPreset = FontFamilyPreset.INTER,
+    val fontScale: FontScalePreset = FontScalePreset.NORMAL,
+    val fontWeight: FontWeightPreset = FontWeightPreset.REGULAR,
     val glassEnabled: Boolean = true,
     val glassAlpha: Float = 0.84f,
     val clockStyle: ClockStylePreset = ClockStylePreset.WINDOWS_CLASSIC,
     val showDesktopClockWidget: Boolean = false,
     val hideTopStatusBar: Boolean = true,
     val hideSystemClockViaBlacklist: Boolean = false,
+    val iconBlacklist: Set<String> = emptySet(),
+    val animationScale: Float = 0.5f,
+    val hideNavBarGestureMode: Boolean = false,
+    val customDpiOverride: Int? = null,
     val iconSize: IconSizePreset = IconSizePreset.MEDIUM,
-    val autoAlignIcons: Boolean = true,
+    val autoAlignIcons: Boolean = false,
     val showDesktopLabels: Boolean = true,
     val sortOrder: SortOrder = SortOrder.TYPE,
     val gameModeEnabled: Boolean = false,
+    val gameModeConfig: GameModeConfig = GameModeConfig(),
     val targetRefreshRateHz: Int = 144,
     val rotationMode: ScreenRotationMode = ScreenRotationMode.AUTO,
+    // Global Freeform enabled by default so every app opens in a window!
+    val globalFreeformEnabled: Boolean = true,
     val freeformAppPackages: Set<String> = emptySet(),
+    val fullscreenExceptionPackages: Set<String> = emptySet(),
     val appSnapModes: Map<String, WindowSnapMode> = emptyMap(),
+    // Clean curated desktop rules
+    val showAllAppsOnDesktop: Boolean = false,
+    val customDesktopPinnedIds: Set<String> = emptySet(),
+    val customToolsFolderIds: Set<String> = emptySet(),
     val customAppNames: Map<String, String> = emptyMap(),
     val customAppIconColors: Map<String, Long> = emptyMap(),
     val customAppIconUris: Map<String, String> = emptyMap(),
     val hiddenShortcutIds: Set<String> = emptySet(),
     val customShortcutOrder: List<String> = emptyList(),
     val desktopCustomOffsets: Map<String, Pair<Float, Float>> = emptyMap(),
-    val showHiddenApps: Boolean = false
+    val showHiddenApps: Boolean = false,
+    // Windows-style On-Screen Keyboard settings
+    val keyboardTheme: KeyboardThemePreset = KeyboardThemePreset.WIN11_FROST,
+    val keyboardLayout: KeyboardLayoutMode = KeyboardLayoutMode.TR_Q,
+    val keyboardShowNumpad: Boolean = true,
+    val keyboardShowFKeys: Boolean = true,
+    val keyboardEscReturnsToLauncher: Boolean = true,
+    val keyboardHeightDp: Int = 276,
+    val fKeyBindings: List<FKeyBinding> = defaultFKeyBindings()
 )
