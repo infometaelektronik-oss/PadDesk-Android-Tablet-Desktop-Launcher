@@ -58,6 +58,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.AdbConnectionState
 import com.example.model.AccentPreset
 import com.example.model.ClockStylePreset
 import com.example.model.DesktopShortcut
@@ -92,6 +93,7 @@ fun SettingsWindow(
     telemetry: TelemetrySnapshot,
     installedApps: List<DesktopShortcut>,
     shizukuReady: Boolean,
+    adbState: AdbConnectionState = AdbConnectionState(),
     termuxInstalled: Boolean,
     isDefaultLauncher: Boolean,
     isFreeformSystemEnabled: Boolean,
@@ -105,6 +107,7 @@ fun SettingsWindow(
     onOpenImePicker: () -> Unit,
     onOpenSystemUiWindow: () -> Unit,
     onOpenGameModeWindow: () -> Unit,
+    onOpenWirelessAdb: () -> Unit = {},
     onApplySystemClockBlacklist: (Boolean) -> Unit
 ) {
     val style = LocalPadDeskStyle.current
@@ -190,10 +193,15 @@ fun SettingsWindow(
                         Text("RAM: ${telemetry.ramUsedMb} / ${telemetry.ramTotalMb} MB · Ekran: ${status.refreshRateHz} Hz", style = MaterialTheme.typography.labelSmall, color = style.textSecondary)
                     }
                     Win11Card("Köprüler ve İzinler") {
-                        Text("Shizuku / ADB: ${if (shizukuReady) "Aktif" else "Kapalı"} · Termux: ${if (termuxInstalled) "Yüklü" else "Yok"}", style = MaterialTheme.typography.bodyMedium, color = if (shizukuReady) style.neonGreen else style.textSecondary)
+                        Text(
+                            "Kablosuz ADB: ${adbState.statusText} · Termux: ${if (termuxInstalled) "Yüklü (Gömülü)" else "Yok"}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (adbState.isConnected || shizukuReady) style.neonGreen else style.textSecondary
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = onRequestShizuku) { Text(if (shizukuReady) "Shizuku Aktif" else "Shizuku Bağla") }
-                            OutlinedButton(onClick = onOpenSystemUiWindow) { Text("Sistem UI Paneli") }
+                            Button(onClick = onOpenWirelessAdb) { Text(if (adbState.isConnected) "ADB Ayarları" else "Kablosuz ADB Bağla") }
+                            OutlinedButton(onClick = onRequestShizuku) { Text("Shizuku Yedek") }
+                            OutlinedButton(onClick = onOpenSystemUiWindow) { Text("Sistem UI") }
                         }
                     }
                     Win11Card("Dış Android Ayarları (İsteğe Bağlı)") {
@@ -330,8 +338,17 @@ fun SettingsWindow(
                 }
 
                 Win11SettingsCategory.DESKTOP -> ScrollPane {
-                    Win11Card("Masaüstü Görünüm Kuralları") {
-                        ToggleRow("Tüm uygulamaları masaüstünde göster (Sade modu kapat)", settings.showAllAppsOnDesktop) { v ->
+                    Win11Card("Masaüstü ve Görev Çubuğu") {
+                        ToggleRow("Masaüstü boş başlasın (Başlat menüsünden ekle)", settings.startWithEmptyDesktop) { v ->
+                            onUpdateSettings { it.copy(startWithEmptyDesktop = v) }
+                        }
+                        ToggleRow("Küçük görev çubuğu düğmeleri", settings.taskbarSmallButtons) { v ->
+                            onUpdateSettings { it.copy(taskbarSmallButtons = v) }
+                        }
+                        ToggleRow("Otomatik RAM Tasarrufu (${settings.ramSaverIntervalMinutes} dk)", settings.ramSaverEnabled) { v ->
+                            onUpdateSettings { it.copy(ramSaverEnabled = v) }
+                        }
+                        ToggleRow("Tüm uygulamaları masaüstünde göster", settings.showAllAppsOnDesktop) { v ->
                             onUpdateSettings { it.copy(showAllAppsOnDesktop = v) }
                         }
                         ToggleRow("Simgeleri otomatik hizala", settings.autoAlignIcons) { v ->
@@ -353,9 +370,9 @@ fun SettingsWindow(
                             }
                         }
                     }
-                    Win11Card("Sade Masaüstü Düzeni") {
+                    Win11Card("Boş Masaüstü ve Serbest Konum") {
                         Text(
-                            "Varsayılan olarak Bilgisayar, Belgelerim, Ağ, Çöp Kutusu, Araçlar klasörü ve PUBG Mobile, Delta Force, Gemini, Cloud kısayolları gösterilir. Diğer tüm uygulamalar Başlat Menüsü → Uygulamalar içindedir.",
+                            "Varsayılan olarak masaüstü boş başlar. Başlat menüsü veya Arama panelindeki '+' düğmesiyle istediğiniz uygulamayı masaüstüne ekleyebilir ve ızgaraya zorlanmadan serbestçe sürükleyebilirsiniz.",
                             style = MaterialTheme.typography.labelSmall,
                             color = style.textSecondary
                         )
@@ -381,8 +398,12 @@ fun SettingsWindow(
 
                 Win11SettingsCategory.SYSTEM_UI -> ScrollPane {
                     Win11Card("Mi Pad 6 Sistem UI ve Kablosuz ADB") {
+                        Text("Durum: ${adbState.statusText}", style = MaterialTheme.typography.bodyMedium, color = if (adbState.isConnected) style.neonGreen else style.textSecondary)
                         Text("Üst saat/simge gizleme, gezinme çubuğu, DPI ölçeği, animasyon hızı ve Freeform kilidi için özel panel:", style = MaterialTheme.typography.labelSmall, color = style.textSecondary)
-                        Button(onClick = onOpenSystemUiWindow) { Text("Sistem UI Kontrol Panelini Aç") }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = onOpenWirelessAdb) { Text("Kablosuz ADB Paneli") }
+                            OutlinedButton(onClick = onOpenSystemUiWindow) { Text("Sistem UI Paneli") }
+                        }
                     }
                 }
 
@@ -402,7 +423,7 @@ fun SettingsWindow(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = onRequestDefaultLauncher) { Text("Varsayılan Başlatıcı Yap") }
-                            OutlinedButton(onClick = onSetDefaultHomeViaShizuku) { Text("Shizuku ile Zorla Ayarla") }
+                            OutlinedButton(onClick = onSetDefaultHomeViaShizuku) { Text("ADB / Shizuku ile Ayarla") }
                         }
                         OutlinedButton(onClick = {
                             runCatching { context.startActivity(Intent(Settings.ACTION_HOME_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
@@ -441,12 +462,15 @@ private fun AppsWindowModePane(
             ToggleRow("Tüm uygulamaları varsayılan olarak pencere modunda aç", settings.globalFreeformEnabled) { v ->
                 onUpdateSettings { it.copy(globalFreeformEnabled = v) }
             }
+            ToggleRow("Oyunlarda deneysel VirtualDisplay (sanal ekran) dene", settings.experimentalVirtualDisplay) { v ->
+                onUpdateSettings { it.copy(experimentalVirtualDisplay = v) }
+            }
             Text(
                 text = if (isFreeformSystemEnabled) "✓ Sistem Freeform kilidi açık." else "Mi Pad 6 HyperOS'ta pencere modunun tüm uygulamalarda çalışması için aşağıdaki butona basın.",
                 style = MaterialTheme.typography.labelSmall,
                 color = if (isFreeformSystemEnabled) style.neonGreen else style.warningAmber
             )
-            Button(onClick = onEnableGlobalFreeform) { Text("Shizuku / ADB ile Freeform Etkinleştir") }
+            Button(onClick = onEnableGlobalFreeform) { Text("ADB / Shizuku ile Freeform Etkinleştir") }
         }
 
         OutlinedTextField(
@@ -528,7 +552,7 @@ private fun KeyboardSettingsPane(
     ScrollPane {
         Win11Card("Android Sistem Klavyesi (Termux / Chrome / WPS)") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onEnableSystemIme) { Text("Shizuku ile Etkinleştir") }
+                Button(onClick = onEnableSystemIme) { Text("ADB / Shizuku ile Etkinleştir") }
                 OutlinedButton(onClick = onOpenImePicker) { Text("Klavye Seçici") }
             }
         }

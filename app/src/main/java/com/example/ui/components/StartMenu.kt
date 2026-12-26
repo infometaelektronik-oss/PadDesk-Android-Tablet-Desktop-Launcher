@@ -10,34 +10,33 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.AddToQueue
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.MonitorHeart
-import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -53,9 +52,9 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -66,364 +65,256 @@ import com.example.model.SystemToolType
 import com.example.ui.theme.LocalPadDeskStyle
 
 /**
- * Start Menu styled faithfully after the user's 2nd attached design:
- * Neon green Android mascot peeking from behind the left edge, glowing electric-blue bordered
- * Aero Glass navy panel, bright blue active "Ana Sayfa" row with chevrons, plus embedded
- * Control Panel, Command Window, Files, Task Manager, Personalize, Settings, Apps & Power.
+ * Windows 11 Start Menu anchored flush bottom-left right above the taskbar.
+ * - NO peeking Android mascot logo (kept strictly on the Start taskbar button).
+ * - Same desktop layout in both landscape and portrait (scales smoothly by available width).
+ * - Top search, pinned apps grid (with 1-tap Pin-to-Desktop!), recommended apps, user + power row.
  */
 @Composable
 fun StartMenuOverlay(
     tab: StartMenuTab,
     searchQuery: String,
     installedApps: List<DesktopShortcut>,
-    shizukuReady: Boolean,
-    isCompactPortrait: Boolean,
+    pinnedDesktopIds: Set<String> = emptySet(),
+    elevatedReady: Boolean,
+    maxAvailableWidthDp: Float = 900f,
     onSelectTab: (StartMenuTab) -> Unit,
     onSearchChange: (String) -> Unit,
     onOpenTool: (SystemToolType) -> Unit,
     onLaunchApp: (DesktopShortcut) -> Unit,
+    onTogglePinToDesktop: (String) -> Unit = {},
     onAppContextMenu: (DesktopShortcut, Float, Float) -> Unit,
     onPowerAction: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val style = LocalPadDeskStyle.current
-    val panelWidth = if (isCompactPortrait) 340.dp else 640.dp
-    val panelHeight = if (isCompactPortrait) 500.dp else 440.dp
+    val panelWidth = (maxAvailableWidthDp - 16f).coerceIn(320f, 540f).dp
+    val panelHeight = 470.dp
 
-    Box(
+    AeroGlassBox(
         modifier = modifier
-            .padding(start = if (isCompactPortrait) 8.dp else 28.dp, bottom = 10.dp)
-            .widthIn(max = panelWidth + 56.dp)
-            .testTag("start_menu_overlay")
+            .padding(start = 6.dp, bottom = 4.dp)
+            .width(panelWidth)
+            .height(panelHeight)
+            .testTag("start_menu_overlay"),
+        cornerRadius = 14.dp,
+        backgroundColor = style.panelBg.copy(alpha = 0.94f),
+        borderColor = style.borderActive.copy(alpha = 0.72f)
     ) {
-        // Peeking neon-green Android mascot behind left edge (only in landscape/wide mode for clarity)
-        if (!isCompactPortrait) {
-            Image(
-                painter = painterResource(id = R.drawable.ic_start_menu_mascot),
-                contentDescription = stringResource(R.string.cd_mascot_android),
-                contentScale = ContentScale.Fit,
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Top Search Bar
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = {
+                    onSearchChange(it)
+                    if (it.isNotBlank() && tab == StartMenuTab.HOME) onSelectTab(StartMenuTab.APPS)
+                },
+                singleLine = true,
+                placeholder = {
+                    Text(
+                        text = stringResource(R.string.start_search_hint),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = style.textMuted
+                    )
+                },
+                leadingIcon = {
+                    Icon(Icons.Filled.Search, stringResource(R.string.cd_search), tint = style.accentLight, modifier = Modifier.size(18.dp))
+                },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = style.borderActive,
+                    unfocusedBorderColor = style.borderInactive.copy(alpha = 0.6f),
+                    focusedTextColor = style.textPrimary,
+                    unfocusedTextColor = style.textPrimary,
+                    cursorColor = style.accentLight
+                ),
+                shape = RoundedCornerShape(24.dp),
                 modifier = Modifier
-                    .size(190.dp)
-                    .align(Alignment.BottomStart)
-                    .offset(x = (-18).dp, y = (-12).dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .testTag("start_search_input")
             )
-        }
 
-        // Main Aero Glass / Neon bordered Start Menu panel
-        AeroGlassBox(
-            modifier = Modifier
-                .padding(start = if (isCompactPortrait) 0.dp else 72.dp)
-                .width(panelWidth)
-                .height(panelHeight),
-            cornerRadius = 16.dp,
-            backgroundColor = style.panelBg,
-            borderColor = style.borderActive
-        ) {
-            Row(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
-                // Left navigation rail matching Image 2 rows
-                Column(
-                    modifier = Modifier
-                        .width(if (isCompactPortrait) 156.dp else 224.dp)
-                        .fillMaxHeight()
-                        .padding(vertical = 12.dp, horizontal = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    StartMenuRow(
-                        label = stringResource(R.string.start_home),
-                        icon = Icons.Filled.Home,
-                        iconTint = if (tab == StartMenuTab.HOME) Color.White else style.accentLight,
-                        isSelected = tab == StartMenuTab.HOME,
-                        onClick = { onSelectTab(StartMenuTab.HOME) },
-                        testTag = "start_nav_home"
-                    )
-                    StartMenuRow(
-                        label = stringResource(R.string.start_apps),
-                        icon = Icons.Filled.Apps,
-                        iconTint = style.accentLight,
-                        isSelected = tab == StartMenuTab.APPS,
-                        onClick = { onSelectTab(StartMenuTab.APPS) },
-                        testTag = "start_nav_apps"
-                    )
-                    StartMenuRow(
-                        label = stringResource(R.string.start_files),
-                        icon = Icons.Filled.Folder,
-                        iconTint = style.folderAmber,
-                        isSelected = false,
-                        onClick = { onOpenTool(SystemToolType.DOCUMENTS) },
-                        testTag = "start_nav_files"
-                    )
-                    StartMenuRow(
-                        label = stringResource(R.string.start_control_panel),
-                        icon = Icons.Filled.Tune,
-                        iconTint = style.accentLight,
-                        isSelected = false,
-                        onClick = { onOpenTool(SystemToolType.CONTROL_PANEL) },
-                        testTag = "start_nav_control_panel"
-                    )
-                    StartMenuRow(
-                        label = stringResource(R.string.start_terminal),
-                        icon = Icons.Filled.Terminal,
-                        iconTint = style.neonGreen,
-                        isSelected = false,
-                        onClick = { onOpenTool(SystemToolType.TERMINAL) },
-                        testTag = "start_nav_terminal"
-                    )
-                    StartMenuRow(
-                        label = stringResource(R.string.start_task_manager),
-                        icon = Icons.Filled.MonitorHeart,
-                        iconTint = style.accentLight,
-                        isSelected = false,
-                        onClick = { onOpenTool(SystemToolType.TASK_MANAGER) },
-                        testTag = "start_nav_task_manager"
-                    )
-
-                    Spacer(modifier = Modifier.weight(1f))
-                    HorizontalDivider(color = style.borderInactive.copy(alpha = 0.65f))
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    StartMenuRow(
-                        label = stringResource(R.string.start_personalize),
-                        icon = Icons.Filled.Palette,
-                        iconTint = Color(0xFF9C8CFF),
-                        isSelected = false,
-                        onClick = { onOpenTool(SystemToolType.PERSONALIZE) },
-                        testTag = "start_nav_personalize"
-                    )
-                    StartMenuRow(
-                        label = stringResource(R.string.start_settings),
-                        icon = Icons.Filled.Settings,
-                        iconTint = style.textSecondary,
-                        isSelected = false,
-                        onClick = { onOpenTool(SystemToolType.SETTINGS) },
-                        testTag = "start_nav_settings"
-                    )
-                    StartMenuRow(
-                        label = stringResource(R.string.start_power),
-                        icon = Icons.Filled.PowerSettingsNew,
-                        iconTint = style.closeRed,
-                        isSelected = tab == StartMenuTab.POWER,
-                        onClick = { onSelectTab(StartMenuTab.POWER) },
-                        testTag = "start_nav_power"
-                    )
-                }
-
-                // Vertical separator
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .fillMaxHeight()
-                        .background(style.borderInactive.copy(alpha = 0.65f))
-                )
-
-                // Right dynamic pane: Home / Apps / Power
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .padding(14.dp)
-                ) {
-                    if (tab != StartMenuTab.POWER) {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = {
-                                onSearchChange(it)
-                                if (it.isNotBlank() && tab == StartMenuTab.HOME) onSelectTab(StartMenuTab.APPS)
-                            },
-                            singleLine = true,
-                            placeholder = {
+            // Main content body
+            Box(modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
+                when (tab) {
+                    StartMenuTab.HOME -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            // Pinned Apps header + "Tümü >"
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Sabitlenmiş", style = MaterialTheme.typography.labelLarge, color = style.textPrimary, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    text = stringResource(R.string.start_search_hint),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = style.textMuted
+                                    text = "Tüm uygulamalar ›",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = style.accentLight,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { onSelectTab(StartMenuTab.APPS) }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Filled.Search,
-                                    contentDescription = stringResource(R.string.cd_search),
-                                    tint = style.accentLight,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = style.borderActive,
-                                unfocusedBorderColor = style.borderInactive,
-                                focusedTextColor = style.textPrimary,
-                                unfocusedTextColor = style.textPrimary,
-                                cursorColor = style.accentLight
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("start_search_input")
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
+                            }
+
+                            // 5-column pinned system + app tiles
+                            val pinnedTools = listOf(
+                                SystemToolType.COMPUTER to "Bilgisayar",
+                                SystemToolType.DOCUMENTS to "Dosyalar",
+                                SystemToolType.GAMES_FOLDER to "Oyunlar",
+                                SystemToolType.GAME_MODE to "Oyun Modu",
+                                SystemToolType.TERMINAL to "Terminal",
+                                SystemToolType.TASK_MANAGER to "Görev Y.",
+                                SystemToolType.TOOLS_FOLDER to "Araçlar",
+                                SystemToolType.SYSTEM_UI to "ADB & UI",
+                                SystemToolType.PERSONALIZE to "Tema",
+                                SystemToolType.SETTINGS to "Ayarlar"
+                            )
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(5),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.height(148.dp)
+                            ) {
+                                items(pinnedTools, key = { it.first.id }) { (tool, short) ->
+                                    Column(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { onOpenTool(tool) }
+                                            .padding(vertical = 6.dp, horizontal = 2.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        SystemToolBadge(tool = tool, containerSize = 34.dp, iconSize = 20.dp)
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = short,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = style.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Recommended / Recent apps with quick "add to desktop" icon
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Önerilenler", style = MaterialTheme.typography.labelLarge, color = style.textPrimary, fontWeight = FontWeight.SemiBold)
+                                Text("Masaüstüne eklemek için + dokun", style = MaterialTheme.typography.labelSmall, color = style.textMuted)
+                            }
+                            val recommended = installedApps.filter { it.target is ShortcutTarget.AndroidApp }.take(6)
+                            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                items(recommended.distinctBy { it.id }, key = { it.id }) { app ->
+                                    StartAppItemRow(
+                                        app = app,
+                                        isPinned = app.id in pinnedDesktopIds,
+                                        onClick = { onLaunchApp(app) },
+                                        onPinClick = { onTogglePinToDesktop(app.id) },
+                                        onContextMenu = { x, y -> onAppContextMenu(app, x, y) }
+                                    )
+                                }
+                            }
+                        }
                     }
 
-                    when (tab) {
-                        StartMenuTab.HOME -> StartHomePane(
-                            recentApps = installedApps.filter { it.target is ShortcutTarget.AndroidApp }.take(10),
-                            onOpenTool = onOpenTool,
-                            onLaunchApp = onLaunchApp,
-                            onSeeAll = { onSelectTab(StartMenuTab.APPS) }
-                        )
-                        StartMenuTab.APPS -> {
-                            val filtered = installedApps.filter {
-                                searchQuery.isBlank() || it.label.contains(searchQuery, ignoreCase = true)
-                            }
-                            StartAppsListPane(
-                                apps = filtered,
-                                onLaunchApp = onLaunchApp,
-                                onAppContextMenu = onAppContextMenu
-                            )
+                    StartMenuTab.APPS -> {
+                        val filtered = installedApps.filter {
+                            searchQuery.isBlank() || it.label.contains(searchQuery, ignoreCase = true)
                         }
-                        StartMenuTab.POWER -> StartPowerPane(
-                            shizukuReady = shizukuReady,
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Tüm Uygulamalar (${filtered.size})", style = MaterialTheme.typography.labelLarge, color = style.textPrimary, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = "‹ Geri",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = style.accentLight,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { onSelectTab(StartMenuTab.HOME) }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                            if (filtered.isEmpty()) {
+                                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                    Text("Eşleşen uygulama bulunamadı.", color = style.textMuted)
+                                }
+                            } else {
+                                LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    items(filtered.distinctBy { it.id }, key = { it.id }) { app ->
+                                        StartAppItemRow(
+                                            app = app,
+                                            isPinned = app.id in pinnedDesktopIds,
+                                            onClick = { onLaunchApp(app) },
+                                            onPinClick = { onTogglePinToDesktop(app.id) },
+                                            onContextMenu = { x, y -> onAppContextMenu(app, x, y) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    StartMenuTab.POWER -> {
+                        StartPowerPane(
+                            elevatedReady = elevatedReady,
+                            onBack = { onSelectTab(StartMenuTab.HOME) },
                             onPowerAction = onPowerAction
                         )
                     }
                 }
             }
-        }
-    }
-}
 
-@Composable
-private fun StartMenuRow(
-    label: String,
-    icon: ImageVector,
-    iconTint: Color,
-    isSelected: Boolean,
-    onClick: () -> Unit,
-    testTag: String
-) {
-    val style = LocalPadDeskStyle.current
-    val shape = RoundedCornerShape(10.dp)
-    val bg = if (isSelected) style.accent else Color.Transparent
-    val textColor = if (isSelected) Color.White else style.textPrimary
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(44.dp)
-            .clip(shape)
-            .background(bg)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp)
-            .testTag(testTag),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = iconTint,
-            modifier = Modifier.size(20.dp)
-        )
-        Spacer(modifier = Modifier.width(10.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-            color = textColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = if (isSelected) Color.White else style.textMuted,
-            modifier = Modifier.size(18.dp)
-        )
-    }
-}
-
-@Composable
-private fun StartHomePane(
-    recentApps: List<DesktopShortcut>,
-    onOpenTool: (SystemToolType) -> Unit,
-    onLaunchApp: (DesktopShortcut) -> Unit,
-    onSeeAll: () -> Unit
-) {
-    val style = LocalPadDeskStyle.current
-    Column(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
-        Text(
-            text = "Hızlı Sistem Araçları",
-            style = MaterialTheme.typography.labelMedium,
-            color = style.accentLight
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            listOf(
-                SystemToolType.COMPUTER to "Bilgisayar",
-                SystemToolType.TERMINAL to "Terminal",
-                SystemToolType.GAME_MODE to "Oyun Modu"
-            ).forEach { (tool, short) ->
-                Column(
+            // Bottom User & Power bar (Windows 11 style)
+            HorizontalDivider(color = style.borderInactive.copy(alpha = 0.55f))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .background(style.windowBg.copy(alpha = 0.52f))
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(style.windowHeaderInactive.copy(alpha = 0.65f))
-                        .border(1.dp, style.borderInactive, RoundedCornerShape(10.dp))
-                        .clickable { onOpenTool(tool) }
-                        .padding(vertical = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(style.accent.copy(alpha = 0.25f))
+                        .border(1.dp, style.accentLight.copy(alpha = 0.55f), CircleShape),
+                    contentAlignment = Alignment.Center
                 ) {
-                    SystemToolBadge(tool = tool, containerSize = 36.dp, iconSize = 20.dp)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(short, style = MaterialTheme.typography.labelSmall, color = style.textPrimary, maxLines = 1)
+                    Icon(Icons.Filled.Person, "Kullanıcı", tint = style.accentLight, modifier = Modifier.size(18.dp))
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("PadDesk · Mi Pad 6", style = MaterialTheme.typography.bodyMedium, color = style.textPrimary, modifier = Modifier.weight(1f))
+
+                IconButton(onClick = { onOpenTool(SystemToolType.DOCUMENTS) }) {
+                    Icon(Icons.Filled.Folder, "Dosyalar", tint = style.folderAmber, modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = { onOpenTool(SystemToolType.TERMINAL) }) {
+                    Icon(Icons.Filled.Terminal, "Terminal", tint = style.neonGreen, modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = { onOpenTool(SystemToolType.GAME_MODE) }) {
+                    Icon(Icons.Filled.SportsEsports, "Oyun Modu", tint = style.accentLight, modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = { onOpenTool(SystemToolType.SETTINGS) }) {
+                    Icon(Icons.Filled.Settings, "Ayarlar", tint = style.textSecondary, modifier = Modifier.size(18.dp))
+                }
+                IconButton(
+                    onClick = { onSelectTab(if (tab == StartMenuTab.POWER) StartMenuTab.HOME else StartMenuTab.POWER) },
+                    modifier = Modifier.testTag("start_nav_power")
+                ) {
+                    Icon(Icons.Filled.PowerSettingsNew, stringResource(R.string.start_power), tint = style.closeRed, modifier = Modifier.size(20.dp))
                 }
             }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Yüklü Uygulamalar", style = MaterialTheme.typography.labelMedium, color = style.accentLight)
-            Text(
-                text = "Tümü →",
-                style = MaterialTheme.typography.labelSmall,
-                color = style.textSecondary,
-                modifier = Modifier
-                    .clickable(onClick = onSeeAll)
-                    .padding(horizontal = 6.dp, vertical = 4.dp)
-            )
-        }
-        Spacer(modifier = Modifier.height(6.dp))
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            items(recentApps.distinctBy { it.id }, key = { it.id }) { app ->
-                StartAppItemRow(app = app, onClick = { onLaunchApp(app) }, onContextMenu = { _, _ -> })
-            }
-        }
-    }
-}
-
-@Composable
-private fun StartAppsListPane(
-    apps: List<DesktopShortcut>,
-    onLaunchApp: (DesktopShortcut) -> Unit,
-    onAppContextMenu: (DesktopShortcut, Float, Float) -> Unit
-) {
-    val style = LocalPadDeskStyle.current
-    if (apps.isEmpty()) {
-        Box(modifier = Modifier.fillMaxWidth().fillMaxHeight(), contentAlignment = Alignment.Center) {
-            Text("Eşleşen uygulama bulunamadı.", style = MaterialTheme.typography.bodyMedium, color = style.textMuted)
-        }
-        return
-    }
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        items(apps.distinctBy { it.id }, key = { it.id }) { app ->
-            StartAppItemRow(
-                app = app,
-                onClick = { onLaunchApp(app) },
-                onContextMenu = { x, y -> onAppContextMenu(app, x, y) }
-            )
         }
     }
 }
@@ -431,7 +322,9 @@ private fun StartAppsListPane(
 @Composable
 private fun StartAppItemRow(
     app: DesktopShortcut,
+    isPinned: Boolean,
     onClick: () -> Unit,
+    onPinClick: () -> Unit,
     onContextMenu: (Float, Float) -> Unit
 ) {
     val style = LocalPadDeskStyle.current
@@ -457,17 +350,18 @@ private fun StartAppItemRow(
                     onLongPress = { offset -> onContextMenu(offset.x, offset.y) }
                 )
             }
-            .padding(horizontal = 8.dp),
+            .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         when (val t = app.target) {
-            is ShortcutTarget.SystemTool -> SystemToolBadge(tool = t.tool, containerSize = 32.dp, iconSize = 18.dp)
+            is ShortcutTarget.SystemTool -> SystemToolBadge(tool = t.tool, containerSize = 30.dp, iconSize = 18.dp)
             is ShortcutTarget.AndroidApp -> {
                 app.appIcon?.let {
                     Image(
                         bitmap = it,
                         contentDescription = app.label,
-                        modifier = Modifier.size(32.dp).clip(RoundedCornerShape(7.dp))
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(30.dp).clip(RoundedCornerShape(7.dp))
                     )
                 }
             }
@@ -479,45 +373,54 @@ private fun StartAppItemRow(
             style = MaterialTheme.typography.bodyMedium,
             color = style.textPrimary,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
         )
+        IconButton(onClick = onPinClick) {
+            Icon(
+                imageVector = Icons.Filled.AddToQueue,
+                contentDescription = if (isPinned) "Masaüstünden kaldır" else "Masaüstüne ekle",
+                tint = if (isPinned) style.neonGreen else style.textMuted,
+                modifier = Modifier.size(18.dp)
+            )
+        }
     }
 }
 
 @Composable
 private fun StartPowerPane(
-    shizukuReady: Boolean,
+    elevatedReady: Boolean,
+    onBack: () -> Unit,
     onPowerAction: (String) -> Unit
 ) {
     val style = LocalPadDeskStyle.current
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(stringResource(R.string.start_power), style = MaterialTheme.typography.titleMedium, color = style.textPrimary)
+            Text(
+                text = "‹ Geri",
+                style = MaterialTheme.typography.labelSmall,
+                color = style.accentLight,
+                modifier = Modifier.clickable(onClick = onBack).padding(6.dp)
+            )
+        }
         Text(
-            text = stringResource(R.string.start_power),
-            style = MaterialTheme.typography.titleMedium,
-            color = style.textPrimary
-        )
-        Text(
-            text = if (shizukuReady) {
-                "Shizuku aktif — kapatma, yeniden başlatma ve kilit komutları doğrudan çalışır."
+            text = if (elevatedReady) {
+                "Kablosuz ADB / Shizuku aktif — kapatma, yeniden başlatma ve kilit komutları doğrudan çalışır."
             } else {
-                "Kapatma ve yeniden başlatma için Shizuku izni gerekir. Masaüstü yenileme her zaman çalışır."
+                "Kapatma ve yeniden başlatma için Kablosuz ADB veya Shizuku gerekir. Masaüstü yenileme her zaman çalışır."
             },
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (shizukuReady) style.neonGreen else style.textSecondary
+            style = MaterialTheme.typography.bodySmall,
+            color = if (elevatedReady) style.neonGreen else style.textSecondary
         )
-        Spacer(modifier = Modifier.height(4.dp))
-        PowerButton(Icons.Filled.Refresh, stringResource(R.string.power_reload), style.accentLight) {
-            onPowerAction("reload")
-        }
-        PowerButton(Icons.Filled.Lock, stringResource(R.string.power_lock), style.accentLight) {
-            onPowerAction("lock")
-        }
-        PowerButton(Icons.Filled.RestartAlt, stringResource(R.string.power_restart), style.warningAmber) {
-            onPowerAction("restart")
-        }
-        PowerButton(Icons.Filled.PowerSettingsNew, stringResource(R.string.power_shutdown), style.closeRed) {
-            onPowerAction("shutdown")
-        }
+        PowerButton(Icons.Filled.Refresh, stringResource(R.string.power_reload), style.accentLight) { onPowerAction("reload") }
+        PowerButton(Icons.Filled.Lock, stringResource(R.string.power_lock), style.accentLight) { onPowerAction("lock") }
+        PowerButton(Icons.Filled.RestartAlt, stringResource(R.string.power_restart), style.warningAmber) { onPowerAction("restart") }
+        PowerButton(Icons.Filled.PowerSettingsNew, stringResource(R.string.power_shutdown), style.closeRed) { onPowerAction("shutdown") }
     }
 }
 

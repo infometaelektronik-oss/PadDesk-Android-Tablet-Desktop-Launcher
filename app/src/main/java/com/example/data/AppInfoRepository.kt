@@ -21,11 +21,13 @@ import com.example.model.SystemToolType
 import com.example.model.WindowSnapMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import android.util.LruCache
 import java.util.concurrent.ConcurrentHashMap
 
 class AppInfoRepository(private val context: Context) {
 
-    private val iconCache = ConcurrentHashMap<String, ImageBitmap>()
+    // Bounded LRU cache to save RAM on Xiaomi Mi Pad 6 (evicts unused app icons automatically)
+    private val iconCache = LruCache<String, ImageBitmap>(80)
     private val customIconCache = ConcurrentHashMap<String, ImageBitmap>()
 
     suspend fun loadSystemAndInstalledShortcuts(): List<DesktopShortcut> = withContext(Dispatchers.IO) {
@@ -64,10 +66,10 @@ class AppInfoRepository(private val context: Context) {
                         .getOrNull()
                         ?.ifBlank { pkg }
                         ?: pkg
-                    val icon = iconCache[key] ?: runCatching {
+                    val icon = iconCache.get(key) ?: runCatching {
                         val drawable = info.loadIcon(pm)
                         if (drawable != null) drawableToCompactImageBitmap(drawable, ICON_SIZE_PX) else null
-                    }.getOrNull()?.also { iconCache[key] = it }
+                    }.getOrNull()?.also { iconCache.put(key, it) }
                     DesktopShortcut(
                         id = "app_$pkg/$act",
                         originalLabel = label,
@@ -104,7 +106,8 @@ class AppInfoRepository(private val context: Context) {
         useFreeform: Boolean,
         snapMode: WindowSnapMode,
         screenWidthPx: Int,
-        screenHeightPx: Int
+        screenHeightPx: Int,
+        tryVirtualDisplay: Boolean = false
     ): Boolean {
         val intent = Intent(Intent.ACTION_MAIN).apply {
             addCategory(Intent.CATEGORY_LAUNCHER)
@@ -119,8 +122,9 @@ class AppInfoRepository(private val context: Context) {
 
         if (useFreeform) {
             val bounds = computeLaunchBounds(snapMode, screenWidthPx, screenHeightPx)
-            if (ShizukuBridge.hasPermission()) {
-                val res = ShizukuBridge.launchFreeformViaShell(
+            if (ShellBackend.isElevatedReady()) {
+                // Force resizable/freeform before launching games or stubborn apps
+                val res = ShellBackend.launchFreeformViaShell(
                     packageName = packageName,
                     activityName = activityName,
                     left = bounds.left,
@@ -129,6 +133,21 @@ class AppInfoRepository(private val context: Context) {
                     bottom = bounds.bottom
                 )
                 if (res.exitCode == 0) return true
+
+                // Optional experimental VirtualDisplay overlay-display launch attempt
+                if (tryVirtualDisplay) {
+                    ShellBackend.runCommand("settings put global overlay_display_devices 1280x720/240")
+                    val vRes = ShellBackend.launchFreeformViaShell(
+                        packageName = packageName,
+                        activityName = activityName,
+                        left = 0,
+                        top = 0,
+                        right = 1280,
+                        bottom = 720,
+                        displayId = 2
+                    )
+                    if (vRes.exitCode == 0) return true
+                }
             }
             val options = ActivityOptions.makeBasic().apply {
                 setLaunchBounds(bounds)
@@ -202,6 +221,18 @@ class AppInfoRepository(private val context: Context) {
             WindowSnapMode.SNAP_LEFT -> Rect(0, 0, width / 2, usableH)
             WindowSnapMode.SNAP_RIGHT -> Rect(width / 2, 0, width, usableH)
             WindowSnapMode.DOCK_SIDE -> Rect((width * 0.62f).toInt(), (usableH * 0.06f).toInt(), width - 16, (usableH * 0.92f).toInt())
+            WindowSnapMode.COMPACT -> Rect(
+                (width * 0.24f).toInt(),
+                (usableH * 0.16f).toInt(),
+                (width * 0.76f).toInt(),
+                (usableH * 0.80f).toInt()
+            )
+            WindowSnapMode.MINI -> Rect(
+                (width * 0.30f).toInt(),
+                (usableH * 0.24f).toInt(),
+                (width * 0.70f).toInt(),
+                (usableH * 0.70f).toInt()
+            )
             WindowSnapMode.FREE -> Rect(
                 (width * 0.12f).toInt(),
                 (usableH * 0.08f).toInt(),
@@ -209,6 +240,10 @@ class AppInfoRepository(private val context: Context) {
                 (usableH * 0.88f).toInt()
             )
         }
+    }
+
+    fun clearUnusedIcons() {
+        runCatching { iconCache.trimToSize(24) }
     }
 
     private fun drawableToCompactImageBitmap(drawable: Drawable, sizePx: Int): ImageBitmap {

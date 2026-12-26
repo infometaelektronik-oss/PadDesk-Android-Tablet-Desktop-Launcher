@@ -653,57 +653,36 @@ private fun DrawScope.drawFluentBell() {
 private fun DrawScope.drawFluentAppsHub() {
     val w = size.width
     val h = size.height
-    // Green Android head sitting cleanly above the blue app grid (exact top-left icon in reference!)
-    val headColor = Color(0xFF3DDC84)
-    val strokeW = w * 0.055f
-    drawLine(
-        color = headColor,
-        start = Offset(w * 0.36f, h * 0.24f),
-        end = Offset(w * 0.28f, h * 0.10f),
-        strokeWidth = strokeW,
-        cap = StrokeCap.Round
-    )
-    drawLine(
-        color = headColor,
-        start = Offset(w * 0.64f, h * 0.24f),
-        end = Offset(w * 0.72f, h * 0.10f),
-        strokeWidth = strokeW,
-        cap = StrokeCap.Round
-    )
-    drawArc(
-        brush = Brush.verticalGradient(listOf(Color(0xFF5AF0A0), Color(0xFF2CC56F))),
-        startAngle = 180f,
-        sweepAngle = 180f,
-        useCenter = true,
-        topLeft = Offset(w * 0.20f, h * 0.16f),
-        size = Size(w * 0.60f, h * 0.44f)
-    )
-    drawCircle(Color(0xFF0E1D2B), radius = w * 0.042f, center = Offset(w * 0.38f, h * 0.30f))
-    drawCircle(Color(0xFF0E1D2B), radius = w * 0.042f, center = Offset(w * 0.62f, h * 0.30f))
-
-    // Blue rounded 3x3 app grid plate underneath
     drawRoundRect(
         brush = Brush.verticalGradient(listOf(Color(0xFF38BDF8), Color(0xFF0284C7))),
-        topLeft = Offset(w * 0.14f, h * 0.42f),
-        size = Size(w * 0.72f, h * 0.50f),
-        cornerRadius = CornerRadius(w * 0.12f, w * 0.12f)
+        topLeft = Offset(w * 0.10f, h * 0.10f),
+        size = Size(w * 0.80f, h * 0.80f),
+        cornerRadius = CornerRadius(w * 0.16f, w * 0.16f)
     )
-    val cellW = w * 0.16f
-    val cellH = h * 0.10f
-    val gapX = w * 0.055f
-    val gapY = h * 0.05f
-    val startX = w * 0.205f
-    val startY = h * 0.475f
+    drawRoundRect(
+        color = Color.White.copy(alpha = 0.25f),
+        topLeft = Offset(w * 0.10f, h * 0.10f),
+        size = Size(w * 0.80f, h * 0.80f),
+        cornerRadius = CornerRadius(w * 0.16f, w * 0.16f),
+        style = Stroke(width = w * 0.03f)
+    )
+    val cell = w * 0.17f
+    val gap = w * 0.06f
+    val startX = w * 0.185f
+    val startY = h * 0.185f
+    val tileColors = listOf(
+        Color(0xFFFFFFFF), Color(0xFFBAE6FD), Color(0xFFFDE047),
+        Color(0xFF86EFAC), Color(0xFFFFFFFF), Color(0xFFBAE6FD),
+        Color(0xFFE0F2FE), Color(0xFFC4B5FD), Color(0xFFFFFFFF)
+    )
     for (row in 0..2) {
         for (col in 0..2) {
-            val alpha = if ((row + col) % 2 == 0) 0.36f else 0.22f
             drawRoundRect(
-                color = Color(0xFF042642).copy(alpha = alpha),
-                topLeft = Offset(startX + col * (cellW + gapX), startY + row * (cellH + gapY)),
-                size = Size(cellW, cellH),
-                cornerRadius = CornerRadius(w * 0.03f, w * 0.03f)
+                color = tileColors[row * 3 + col],
+                topLeft = Offset(startX + col * (cell + gap), startY + row * (cell + gap)),
+                size = Size(cell, cell),
+                cornerRadius = CornerRadius(w * 0.04f, w * 0.04f)
             )
         }
     }
 }
-

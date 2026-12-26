@@ -72,6 +72,7 @@ import com.example.ui.components.OpenWithDialog
 import com.example.ui.components.PadDeskContextMenu
 import com.example.ui.components.PadDeskWindowFrame
 import com.example.ui.components.RenameShortcutDialog
+import com.example.ui.components.SearchFlyout
 import com.example.ui.components.StartMenuOverlay
 import com.example.ui.components.Taskbar
 import com.example.ui.components.WindowsOnScreenKeyboard
@@ -105,7 +106,8 @@ fun PadDeskDesktopScreen(
     @Suppress("DEPRECATION")
     val clipboardManager = LocalClipboardManager.current
 
-    val hasOverlayOpen = uiState.isStartMenuOpen || uiState.isActionCenterOpen || uiState.contextMenu != null
+    val elevatedReady = uiState.adbState.isConnected || uiState.shizukuPermissionGranted
+    val hasOverlayOpen = uiState.isStartMenuOpen || uiState.isSearchFlyoutOpen || uiState.isActionCenterOpen || uiState.contextMenu != null
     BackHandler(enabled = uiState.isCtrlAltDelOpen || uiState.isKeyboardOpen || hasOverlayOpen || uiState.openWindows.any { !it.isMinimized }) {
         when {
             uiState.isCtrlAltDelOpen -> viewModel.closeCtrlAltDelDialog()
@@ -137,7 +139,6 @@ fun PadDeskDesktopScreen(
                 val areaHeightDp = maxHeight.value
                 val areaWidthPx = with(density) { maxWidth.toPx() }
                 val areaHeightPx = with(density) { maxHeight.toPx() }
-                val isCompactPortrait = maxWidth < 680.dp
 
                 // Clean Curated Desktop Icons Layer
                 DesktopGrid(
@@ -193,7 +194,7 @@ fun PadDeskDesktopScreen(
                                 status = uiState.systemStatus,
                                 isDefaultLauncher = uiState.isDefaultLauncher,
                                 isFreeformSystemEnabled = uiState.isFreeformSystemEnabled,
-                                shizukuReady = uiState.shizukuPermissionGranted,
+                                shizukuReady = elevatedReady,
                                 fileRepo = viewModel.fileRepo,
                                 onOpenShortcut = { sc ->
                                     viewModel.openShortcut(sc, areaWidthPx.toInt(), areaHeightPx.toInt())
@@ -226,7 +227,7 @@ fun PadDeskDesktopScreen(
                                 initialCategory = ControlPanelCategory.NETWORK,
                                 settings = uiState.settings,
                                 status = uiState.systemStatus,
-                                shizukuReady = uiState.shizukuPermissionGranted,
+                                shizukuReady = elevatedReady,
                                 gpuPercent = uiState.telemetry.gpuPercent,
                                 onUpdateSettings = viewModel::updateSettings,
                                 onApplyRefreshRate = onApplyRefreshRate,
@@ -266,10 +267,10 @@ fun PadDeskDesktopScreen(
                                 status = uiState.systemStatus,
                                 telemetry = uiState.telemetry,
                                 installedApps = uiState.installedApps,
-                                shizukuReady = uiState.shizukuPermissionGranted,
+                                elevatedReady = elevatedReady,
                                 onToggleGameMode = viewModel::toggleGameMode,
                                 onUpdateSettings = viewModel::updateSettings,
-                                onCleanRamNow = viewModel::cleanRamNow,
+                                onCleanRamNow = { viewModel.cleanRamNow(silent = false) },
                                 onApplyRefreshRate = onApplyRefreshRate,
                                 onLaunchGame = { game ->
                                     viewModel.openShortcut(game, areaWidthPx.toInt(), areaHeightPx.toInt())
@@ -277,7 +278,7 @@ fun PadDeskDesktopScreen(
                             )
                             SystemToolType.SYSTEM_UI -> SystemUiWindow(
                                 settings = uiState.settings,
-                                shizukuReady = uiState.shizukuPermissionGranted,
+                                shizukuReady = elevatedReady,
                                 isFreeformSystemEnabled = uiState.isFreeformSystemEnabled,
                                 onUpdateSettings = viewModel::updateSettings,
                                 onRequestShizuku = viewModel::requestShizukuPermission,
@@ -299,7 +300,7 @@ fun PadDeskDesktopScreen(
                                 initialCategory = win.initialCategory ?: ControlPanelCategory.DISPLAY,
                                 settings = uiState.settings,
                                 status = uiState.systemStatus,
-                                shizukuReady = uiState.shizukuPermissionGranted,
+                                shizukuReady = elevatedReady,
                                 gpuPercent = uiState.telemetry.gpuPercent,
                                 onUpdateSettings = viewModel::updateSettings,
                                 onApplyRefreshRate = onApplyRefreshRate,
@@ -313,7 +314,7 @@ fun PadDeskDesktopScreen(
                                 initialCategory = ControlPanelCategory.ADRENO,
                                 settings = uiState.settings,
                                 status = uiState.systemStatus,
-                                shizukuReady = uiState.shizukuPermissionGranted,
+                                shizukuReady = elevatedReady,
                                 gpuPercent = uiState.telemetry.gpuPercent,
                                 onUpdateSettings = viewModel::updateSettings,
                                 onApplyRefreshRate = onApplyRefreshRate,
@@ -330,21 +331,35 @@ fun PadDeskDesktopScreen(
                                 isRunning = uiState.isTerminalRunning,
                                 shizukuAvailable = uiState.shizukuAvailable,
                                 shizukuPermissionGranted = uiState.shizukuPermissionGranted,
+                                adbState = uiState.adbState,
+                                adbHost = uiState.settings.adbHost,
+                                adbConnectPort = uiState.settings.adbConnectPort,
                                 termuxInstalled = uiState.termuxInstalled,
                                 onSelectMode = viewModel::setTerminalMode,
                                 onRunCommand = { cmd -> viewModel.runTerminalCommand(cmd) },
                                 onClear = viewModel::clearTerminal,
                                 onRequestShizuku = viewModel::requestShizukuPermission,
+                                onAdbPair = viewModel::pairWirelessAdb,
+                                onAdbConnect = viewModel::connectWirelessAdb,
+                                onAdbDisconnect = viewModel::disconnectWirelessAdb,
                                 onRefreshStatus = viewModel::refreshIntegrationsStatus,
                                 onToast = viewModel::toast
                             )
                             SystemToolType.TASK_MANAGER -> TaskManagerWindow(
                                 telemetry = uiState.telemetry,
-                                onKillProcess = viewModel::killProcess
+                                backgroundApps = uiState.backgroundApps,
+                                settings = uiState.settings,
+                                lastRamSaverNote = uiState.lastRamSaverNote,
+                                onKillProcess = viewModel::killProcess,
+                                onBringAppToFront = { app ->
+                                    viewModel.openShortcut(app, areaWidthPx.toInt(), areaHeightPx.toInt())
+                                },
+                                onUpdateSettings = viewModel::updateSettings,
+                                onCleanRamNow = { viewModel.cleanRamNow(silent = false) }
                             )
                             SystemToolType.PERSONALIZE -> PersonalizeWindow(
                                 settings = uiState.settings,
-                                shizukuReady = uiState.shizukuPermissionGranted,
+                                shizukuReady = elevatedReady,
                                 onUpdateSettings = viewModel::updateSettings,
                                 onApplySystemClockBlacklist = viewModel::applySystemClockBlacklist
                             )
@@ -354,7 +369,8 @@ fun PadDeskDesktopScreen(
                                 status = uiState.systemStatus,
                                 telemetry = uiState.telemetry,
                                 installedApps = uiState.installedApps,
-                                shizukuReady = uiState.shizukuPermissionGranted,
+                                shizukuReady = elevatedReady,
+                                adbState = uiState.adbState,
                                 termuxInstalled = uiState.termuxInstalled,
                                 isDefaultLauncher = uiState.isDefaultLauncher,
                                 isFreeformSystemEnabled = uiState.isFreeformSystemEnabled,
@@ -368,6 +384,10 @@ fun PadDeskDesktopScreen(
                                 onOpenImePicker = onOpenImePicker,
                                 onOpenSystemUiWindow = { viewModel.openSystemWindow(SystemToolType.SYSTEM_UI) },
                                 onOpenGameModeWindow = { viewModel.openSystemWindow(SystemToolType.GAME_MODE) },
+                                onOpenWirelessAdb = {
+                                    viewModel.setTerminalMode(TerminalMode.GUIDE)
+                                    viewModel.openSystemWindow(SystemToolType.TERMINAL)
+                                },
                                 onApplySystemClockBlacklist = viewModel::applySystemClockBlacklist
                             )
                         }
@@ -388,7 +408,7 @@ fun PadDeskDesktopScreen(
                     )
                 }
 
-                // Start Menu
+                // Start Menu (anchored flush bottom-left above taskbar)
                 androidx.compose.animation.AnimatedVisibility(
                     visible = uiState.isStartMenuOpen,
                     enter = fadeIn(),
@@ -399,18 +419,49 @@ fun PadDeskDesktopScreen(
                         tab = uiState.startMenuTab,
                         searchQuery = uiState.startSearchQuery,
                         installedApps = uiState.installedApps,
-                        shizukuReady = uiState.shizukuPermissionGranted,
-                        isCompactPortrait = isCompactPortrait,
+                        pinnedDesktopIds = uiState.settings.customDesktopPinnedIds,
+                        elevatedReady = elevatedReady,
+                        maxAvailableWidthDp = areaWidthDp,
                         onSelectTab = viewModel::setStartMenuTab,
                         onSearchChange = viewModel::setStartSearchQuery,
                         onOpenTool = { tool -> viewModel.openSystemWindow(tool) },
                         onLaunchApp = { app ->
                             viewModel.openShortcut(app, areaWidthPx.toInt(), areaHeightPx.toInt())
                         },
+                        onTogglePinToDesktop = viewModel::togglePinToDesktop,
                         onAppContextMenu = { app, x, y ->
                             viewModel.showContextMenu(x + 80f, y + 60f, app)
                         },
                         onPowerAction = viewModel::runPowerAction
+                    )
+                }
+
+                // Dedicated standalone Search Flyout (opens strictly via Taskbar Search button)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = uiState.isSearchFlyoutOpen,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.align(Alignment.BottomStart)
+                ) {
+                    SearchFlyout(
+                        query = uiState.globalSearchQuery,
+                        installedApps = uiState.installedApps,
+                        desktopFiles = uiState.desktopFiles,
+                        pinnedDesktopIds = uiState.settings.customDesktopPinnedIds,
+                        maxAvailableWidthDp = areaWidthDp,
+                        onQueryChange = viewModel::setGlobalSearchQuery,
+                        onLaunchShortcut = { sc ->
+                            viewModel.openShortcut(sc, areaWidthPx.toInt(), areaHeightPx.toInt())
+                        },
+                        onTogglePinToDesktop = viewModel::togglePinToDesktop,
+                        onOpenSettingsCategory = { cat ->
+                            viewModel.closeSearchFlyout()
+                            viewModel.openSystemWindow(
+                                SystemToolType.SETTINGS,
+                                initialSettingsCategory = cat
+                            )
+                        },
+                        onDismiss = viewModel::closeSearchFlyout
                     )
                 }
 
@@ -425,7 +476,7 @@ fun PadDeskDesktopScreen(
                         activeTab = uiState.actionCenterTab,
                         settings = uiState.settings,
                         notifications = uiState.notifications,
-                        shizukuReady = uiState.shizukuPermissionGranted,
+                        shizukuReady = elevatedReady,
                         onSelectTab = viewModel::selectActionCenterTab,
                         onRefreshNotifications = viewModel::refreshNotifications,
                         onExpandSystemShade = viewModel::expandNotifications,
@@ -606,6 +657,7 @@ fun PadDeskDesktopScreen(
             // Bottom Taskbar with frameless neon Android Start icon, open windows, keyboard, notifications & Aero Peek
             Taskbar(
                 isStartMenuOpen = uiState.isStartMenuOpen,
+                isSearchOpen = uiState.isSearchFlyoutOpen,
                 isActionCenterOpen = uiState.isActionCenterOpen,
                 isKeyboardOpen = uiState.isKeyboardOpen,
                 isAeroPeekActive = uiState.isAeroPeekActive,
@@ -613,10 +665,21 @@ fun PadDeskDesktopScreen(
                 settings = uiState.settings,
                 items = uiState.taskbarItems,
                 systemStatus = uiState.systemStatus,
+                adbState = uiState.adbState,
                 onStartClick = { viewModel.toggleStartMenu() },
-                onSearchClick = { viewModel.toggleStartMenu(StartMenuTab.APPS) },
+                onSearchClick = viewModel::toggleSearchFlyout,
                 onPinnedToolClick = { tool -> viewModel.openSystemWindow(tool) },
                 onItemClick = viewModel::onTaskbarItemClick,
+                onCloseTaskbarItem = viewModel::closeTaskbarItem,
+                onToggleSmallButtons = {
+                    viewModel.updateSettings { it.copy(taskbarSmallButtons = !it.taskbarSmallButtons) }
+                },
+                onOpenTaskbarSettings = {
+                    viewModel.openSystemWindow(
+                        SystemToolType.SETTINGS,
+                        initialSettingsCategory = Win11SettingsCategory.DESKTOP
+                    )
+                },
                 onKeyboardClick = viewModel::toggleKeyboard,
                 onNotificationsClick = { viewModel.toggleActionCenter(com.example.model.ActionCenterTab.NOTIFICATIONS) },
                 onActionCenterClick = { viewModel.toggleActionCenter() },

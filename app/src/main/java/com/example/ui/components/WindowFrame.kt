@@ -102,8 +102,18 @@ fun PadDeskWindowFrame(
             val dockW = (areaWidthDp * 0.36f).coerceIn(280f, 440f)
             Quad((areaWidthDp - dockW - 8f).coerceAtLeast(0f), 8f, dockW, (areaHeightDp - 16f).coerceAtLeast(220f))
         }
+        WindowSnapMode.COMPACT -> {
+            val cw = (areaWidthDp * 0.56f).coerceIn(320f, 640f)
+            val ch = (areaHeightDp * 0.62f).coerceIn(260f, 480f)
+            Quad(((areaWidthDp - cw) / 2f).coerceAtLeast(0f), ((areaHeightDp - ch) / 2f).coerceAtLeast(0f), cw, ch)
+        }
+        WindowSnapMode.MINI -> {
+            val cw = (areaWidthDp * 0.42f).coerceIn(280f, 460f)
+            val ch = (areaHeightDp * 0.46f).coerceIn(220f, 360f)
+            Quad(((areaWidthDp - cw) / 2f).coerceAtLeast(0f), ((areaHeightDp - ch) / 2f).coerceAtLeast(0f), cw, ch)
+        }
         WindowSnapMode.FREE -> {
-            val cw = window.widthDp.coerceIn(300f, areaWidthDp.coerceAtLeast(300f))
+            val cw = window.widthDp.coerceIn(280f, areaWidthDp.coerceAtLeast(280f))
             val ch = window.heightDp.coerceIn(220f, areaHeightDp.coerceAtLeast(220f))
             val cx = window.xDp.coerceIn(0f, (areaWidthDp - cw).coerceAtLeast(0f))
             val cy = window.yDp.coerceIn(0f, (areaHeightDp - ch).coerceAtLeast(0f))
@@ -171,8 +181,11 @@ fun PadDeskWindowFrame(
                     .padding(start = 16.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                SystemToolBadge(tool = window.tool, containerSize = 24.dp, iconSize = 15.dp)
-                Spacer(modifier = Modifier.width(12.dp))
+                // Crisp full window icon (never clipped or overlapped)
+                Box(modifier = Modifier.size(26.dp), contentAlignment = Alignment.Center) {
+                    SystemToolBadge(tool = window.tool, containerSize = 24.dp, iconSize = 18.dp)
+                }
+                Spacer(modifier = Modifier.width(10.dp))
                 Text(
                     text = window.title,
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
@@ -182,9 +195,9 @@ fun PadDeskWindowFrame(
                     modifier = Modifier.weight(1f)
                 )
 
-                // Minimal Windows 11 hairline caption buttons: —, □ (+ long-press snap menu), ×
+                // Windows controls: Aşağı indir (—), Küçült (small box), Daha da küçült (mini), Büyüt (□ + snap menu), Kapat (×)
                 CaptionGlyphButton(
-                    contentDescription = "Küçült",
+                    contentDescription = "Aşağı indir",
                     hoverColor = if (style.isLight) Color.Black.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.08f),
                     onClick = onMinimize
                 ) { tint ->
@@ -193,8 +206,33 @@ fun PadDeskWindowFrame(
                             color = tint,
                             start = Offset(0f, size.height / 2f),
                             end = Offset(size.width, size.height / 2f),
-                            strokeWidth = 1.3.dp.toPx(),
+                            strokeWidth = 1.4.dp.toPx(),
                             cap = StrokeCap.Round
+                        )
+                    }
+                }
+
+                CaptionGlyphButton(
+                    contentDescription = "Küçült / Daha da küçült",
+                    hoverColor = if (style.isLight) Color.Black.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.08f),
+                    onClick = {
+                        val next = when (window.snapMode) {
+                            WindowSnapMode.COMPACT -> WindowSnapMode.MINI
+                            WindowSnapMode.MINI -> WindowSnapMode.FREE
+                            else -> WindowSnapMode.COMPACT
+                        }
+                        onSnap(next)
+                    }
+                ) { tint ->
+                    val isMini = window.snapMode == WindowSnapMode.MINI
+                    Canvas(modifier = Modifier.size(12.dp)) {
+                        val inset = if (isMini) size.width * 0.28f else size.width * 0.16f
+                        drawRoundRect(
+                            color = tint,
+                            topLeft = Offset(inset, inset),
+                            size = Size(size.width - inset * 2f, size.height - inset * 2f),
+                            cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
+                            style = Stroke(width = 1.25.dp.toPx())
                         )
                     }
                 }
@@ -270,6 +308,20 @@ fun PadDeskWindowFrame(
                             onClick = {
                                 showSnapMenu = false
                                 onSnap(WindowSnapMode.DOCK_SIDE)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Küçült", color = style.textPrimary) },
+                            onClick = {
+                                showSnapMenu = false
+                                onSnap(WindowSnapMode.COMPACT)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Daha da küçült", color = style.textPrimary) },
+                            onClick = {
+                                showSnapMenu = false
+                                onSnap(WindowSnapMode.MINI)
                             }
                         )
                         DropdownMenuItem(

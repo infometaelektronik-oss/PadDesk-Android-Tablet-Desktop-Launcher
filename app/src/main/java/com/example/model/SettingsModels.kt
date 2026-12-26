@@ -80,7 +80,9 @@ enum class WindowSnapMode(val id: String, val displayName: String) {
     MAXIMIZED("maximized", "Tam ekran"),
     SNAP_LEFT("left", "Sola yasla"),
     SNAP_RIGHT("right", "Sağa yasla"),
-    DOCK_SIDE("side", "Yana al (Köşe)")
+    DOCK_SIDE("side", "Yana al (Köşe)"),
+    COMPACT("compact", "Küçültülmüş"),
+    MINI("mini", "Daha da küçük")
 }
 
 enum class ScreenRotationMode(val id: String, val displayName: String) {
@@ -137,6 +139,13 @@ fun defaultFKeyBindings(): List<FKeyBinding> = listOf(
 )
 
 @Immutable
+data class GameProfile(
+    val refreshRateHz: Int = 144,
+    val brightnessFraction: Float = 0.85f,
+    val enableDnd: Boolean = true
+)
+
+@Immutable
 data class GameModeConfig(
     val lockRefreshRateHz: Int = 144,
     val disableGlassEffects: Boolean = true,
@@ -145,7 +154,10 @@ data class GameModeConfig(
     val enableDndHint: Boolean = true,
     val lockBrightnessFraction: Float? = null,
     val protectedPackages: Set<String> = emptySet(),
-    val killTargetPackages: Set<String> = emptySet()
+    val killTargetPackages: Set<String> = emptySet(),
+    val showInGameOverlay: Boolean = false,
+    val overheatThresholdC: Int = 42,
+    val gameProfiles: Map<String, GameProfile> = emptyMap()
 )
 
 @Immutable
@@ -197,5 +209,19 @@ data class PersonalizationSettings(
     val keyboardShowFKeys: Boolean = true,
     val keyboardEscReturnsToLauncher: Boolean = true,
     val keyboardHeightDp: Int = 276,
-    val fKeyBindings: List<FKeyBinding> = defaultFKeyBindings()
+    val fKeyBindings: List<FKeyBinding> = defaultFKeyBindings(),
+    // Taskbar slim controls
+    val taskbarSmallButtons: Boolean = false,
+    // Empty desktop default: user adds shortcuts manually from Start Menu
+    val startWithEmptyDesktop: Boolean = true,
+    // In-app Wireless ADB client settings
+    val adbHost: String = "127.0.0.1",
+    val adbConnectPort: Int = 5555,
+    val adbAutoConnect: Boolean = true,
+    // Experimental VirtualDisplay toggle for stubborn non-resizable games
+    val experimentalVirtualDisplay: Boolean = false,
+    // Automatic RAM saver
+    val ramSaverEnabled: Boolean = false,
+    val ramSaverIntervalMinutes: Int = 10,
+    val ramSaverExcludedPackages: Set<String> = emptySet()
 )

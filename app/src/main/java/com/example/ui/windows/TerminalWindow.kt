@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -46,8 +45,10 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.AdbConnectionState
 import com.example.model.TerminalLine
 import com.example.model.TerminalMode
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -61,11 +62,17 @@ fun TerminalWindow(
     isRunning: Boolean,
     shizukuAvailable: Boolean,
     shizukuPermissionGranted: Boolean,
+    adbState: AdbConnectionState = AdbConnectionState(),
+    adbHost: String = "127.0.0.1",
+    adbConnectPort: Int = 5555,
     termuxInstalled: Boolean,
     onSelectMode: (TerminalMode) -> Unit,
     onRunCommand: (String) -> Unit,
     onClear: () -> Unit,
     onRequestShizuku: () -> Unit,
+    onAdbPair: (String, Int, String) -> Unit = { _, _, _ -> },
+    onAdbConnect: (String, Int) -> Unit = { _, _ -> },
+    onAdbDisconnect: () -> Unit = {},
     onRefreshStatus: () -> Unit,
     onToast: (String) -> Unit
 ) {
@@ -80,7 +87,7 @@ fun TerminalWindow(
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(10.dp)) {
-        // Mode tabs: Android Shell | Termux (Gömülü) | Shizuku & Kurulum
+        // Mode tabs: Android Shell | Termux (Gömülü) | Kablosuz ADB
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -116,11 +123,17 @@ fun TerminalWindow(
         Spacer(modifier = Modifier.height(8.dp))
 
         if (mode == TerminalMode.GUIDE) {
-            SetupGuidePane(
+            WirelessAdbSetupPane(
                 shizukuAvailable = shizukuAvailable,
                 shizukuPermissionGranted = shizukuPermissionGranted,
+                adbState = adbState,
+                initialHost = adbHost,
+                initialConnectPort = adbConnectPort,
                 termuxInstalled = termuxInstalled,
                 onRequestShizuku = onRequestShizuku,
+                onAdbPair = onAdbPair,
+                onAdbConnect = onAdbConnect,
+                onAdbDisconnect = onAdbDisconnect,
                 onRefreshStatus = onRefreshStatus,
                 onCopy = {
                     clipboard.setText(AnnotatedString(it))
@@ -164,7 +177,6 @@ fun TerminalWindow(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Quick history & input bar
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -192,7 +204,11 @@ fun TerminalWindow(
                 textStyle = TextStyle(fontFamily = JetBrainsMonoFontFamily, fontSize = 13.sp, color = style.textPrimary),
                 placeholder = {
                     Text(
-                        text = if (mode == TerminalMode.TERMUX) "termux$ komut yazın…" else "shell$ komut yazın…",
+                        text = when {
+                            mode == TerminalMode.TERMUX -> "termux$ (gömülü çalışır) komut…"
+                            adbState.isConnected -> "adb# komut yazın…"
+                            else -> "shell$ komut yazın…"
+                        },
                         fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 12.sp
                     )
@@ -222,41 +238,107 @@ fun TerminalWindow(
 }
 
 @Composable
-private fun SetupGuidePane(
+private fun WirelessAdbSetupPane(
     shizukuAvailable: Boolean,
     shizukuPermissionGranted: Boolean,
+    adbState: AdbConnectionState,
+    initialHost: String,
+    initialConnectPort: Int,
     termuxInstalled: Boolean,
     onRequestShizuku: () -> Unit,
+    onAdbPair: (String, Int, String) -> Unit,
+    onAdbConnect: (String, Int) -> Unit,
+    onAdbDisconnect: () -> Unit,
     onRefreshStatus: () -> Unit,
     onCopy: (String) -> Unit
 ) {
     val style = LocalPadDeskStyle.current
+    var host by remember(initialHost) { mutableStateOf(initialHost) }
+    var pairingPortText by remember { mutableStateOf("") }
+    var pairingCode by remember { mutableStateOf("") }
+    var connectPortText by remember(initialConnectPort) { mutableStateOf(initialConnectPort.toString()) }
+
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text("Shizuku / Kablosuz ADB & Gömülü Termux Kurulumu", style = MaterialTheme.typography.titleMedium, color = style.textPrimary)
+        Text("Dahili Kablosuz ADB İstemcisi (PadDesk)", style = MaterialTheme.typography.titleMedium, color = style.textPrimary)
 
         GuideBox(
-            title = "1. Durum Özeti",
-            body = "Shizuku Servisi: ${if (shizukuAvailable) "Çalışıyor" else "Kapalı"}\n" +
-                "Shizuku Yetkisi: ${if (shizukuPermissionGranted) "Verildi" else "Verilmedi"}\n" +
-                "Termux Yüklü mü?: ${if (termuxInstalled) "Evet (com.termux)" else "Hayır"}"
+            title = "Canlı Durum",
+            body = "Kablosuz ADB: ${adbState.statusText}\n" +
+                "RSA Parmak İzi: ${adbState.keyFingerprint.ifBlank { "—" }}\n" +
+                "Shizuku (Yedek): ${if (shizukuPermissionGranted) "Yetkili" else if (shizukuAvailable) "Çalışıyor" else "Kapalı"}\n" +
+                "Gömülü Termux: ${if (termuxInstalled) "Yüklü (com.termux)" else "Yüklü değil"}"
         )
+
+        adbState.lastError?.let { err ->
+            Text(err, style = MaterialTheme.typography.labelSmall, color = style.warningAmber)
+        }
+
+        // Direct in-app host / connect port / pairing port / code inputs
+        GuideBox(title = "1. Bağlantı & Eşleştirme Bilgileri", body = "Sistem eşleştirme penceresi olmadan doğrudan buradan girin:")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedTextField(
+                value = host,
+                onValueChange = { host = it },
+                label = { Text("IP / Host") },
+                singleLine = true,
+                modifier = Modifier.weight(1.4f)
+            )
+            OutlinedTextField(
+                value = connectPortText,
+                onValueChange = { connectPortText = it.filter { c -> c.isDigit() } },
+                label = { Text("Bağlantı Port") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedTextField(
+                value = pairingPortText,
+                onValueChange = { pairingPortText = it.filter { c -> c.isDigit() } },
+                label = { Text("Eşleştirme Port") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = pairingCode,
+                onValueChange = { pairingCode = it.filter { c -> c.isDigit() }.take(6) },
+                label = { Text("6 Haneli Kod") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = { onAdbConnect(host, connectPortText.toIntOrNull() ?: 5555) },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(if (adbState.isConnected) "Yeniden Bağlan" else "Bağlan")
+            }
+            OutlinedButton(
+                onClick = { onAdbPair(host, pairingPortText.toIntOrNull() ?: 0, pairingCode) },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Eşleştir")
+            }
+            if (adbState.isConnected) {
+                OutlinedButton(onClick = onAdbDisconnect) { Text("Kes") }
+            }
+        }
+
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onRequestShizuku) { Text("Shizuku İzni İste") }
-            OutlinedButton(onClick = onRefreshStatus) { Text("Durumu Yenile") }
+            OutlinedButton(onClick = onRequestShizuku) { Text("Shizuku Yedek İzni") }
+            OutlinedButton(onClick = onRefreshStatus) { Text("Yenile") }
         }
 
         GuideBox(
-            title = "2. Kablosuz ADB ile Shizuku Başlatma (Mi Pad 6)",
-            body = "Ayarlar → Ek Ayarlar → Geliştirici Seçenekleri → Kablosuz Hata Ayıklama'yı açın.\n" +
-                "Shizuku uygulamasında 'Kablosuz hata ayıklama ile eşleştir' seçip kodu girin ve 'Başlat'a basın."
-        )
-
-        GuideBox(
-            title = "3. Termux Gömülü Modunu Etkinleştirme",
-            body = "Termux'un PadDesk komut penceresi içinde pencere açmadan çalışması için Termux içinde şu komutu bir kez çalıştırın:"
+            title = "2. Gömülü Termux Kurulumu",
+            body = "Termux komutlarının ayrı açılmadan bu pencere içinde çalışması için bir kez çalıştırın:"
         )
         val termuxSetupCmd = "mkdir -p ~/.termux && echo 'allow-external-apps=true' >> ~/.termux/termux.properties && termux-reload-settings"
         Row(
@@ -268,40 +350,8 @@ private fun SetupGuidePane(
                 .padding(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = termuxSetupCmd,
-                fontFamily = JetBrainsMonoFontFamily,
-                fontSize = 11.sp,
-                color = style.neonGreen,
-                modifier = Modifier.weight(1f)
-            )
+            Text(termuxSetupCmd, fontFamily = JetBrainsMonoFontFamily, fontSize = 11.sp, color = style.neonGreen, modifier = Modifier.weight(1f))
             IconButton(onClick = { onCopy(termuxSetupCmd) }) {
-                Icon(Icons.Filled.ContentCopy, "Kopyala", tint = style.accentLight)
-            }
-        }
-
-        GuideBox(
-            title = "4. Üst Sistem Saatini Gizleme (ADB Komutu)",
-            body = "Shizuku aktifse Denetim Masası/Kişiselleştir anahtarıyla tek tıkla gizlenir; değilse ADB ile çalıştırın:"
-        )
-        val hideClockCmd = "adb shell settings put secure icon_blacklist clock"
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color(0xFF070C12))
-                .border(1.dp, style.borderInactive, RoundedCornerShape(8.dp))
-                .padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = hideClockCmd,
-                fontFamily = JetBrainsMonoFontFamily,
-                fontSize = 11.sp,
-                color = style.accentLight,
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = { onCopy(hideClockCmd) }) {
                 Icon(Icons.Filled.ContentCopy, "Kopyala", tint = style.accentLight)
             }
         }

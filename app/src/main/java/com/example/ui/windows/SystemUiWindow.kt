@@ -88,18 +88,18 @@ fun SystemUiWindow(
             Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (shizukuReady) "Shizuku / ADB Yetkisi Aktif" else "Shizuku veya Kablosuz ADB Gerekli",
+                    text = if (shizukuReady) "Kablosuz ADB / Shizuku Yetkisi Aktif" else "Kablosuz ADB veya Shizuku Gerekli",
                     style = MaterialTheme.typography.titleMedium,
                     color = style.textPrimary
                 )
                 Text(
-                    text = if (shizukuReady) "Sistem UI, Freeform, 144 Hz ve Bildirim okuma kilidi açık." else "Kısıtlamaları kaldırmak için Shizuku iznini verin.",
+                    text = if (shizukuReady) "Sistem UI, Freeform, 144 Hz ve Bildirim okuma kilidi açık." else "Kısıtlamaları kaldırmak için Kablosuz ADB bağlayın veya Shizuku iznini verin.",
                     style = MaterialTheme.typography.labelSmall,
                     color = style.textSecondary
                 )
             }
             if (!shizukuReady) {
-                Button(onClick = onRequestShizuku) { Text("İzin Ver") }
+                Button(onClick = onOpenTerminalGuide) { Text("Kablosuz ADB") }
             }
         }
 
@@ -112,7 +112,7 @@ fun SystemUiWindow(
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = onEnableGlobalFreeform) { Text("Tüm Uygulamalar İçin Freeform Aç") }
-                OutlinedButton(onClick = onOpenTerminalGuide) { Text("Kablosuz ADB Rehberi") }
+                OutlinedButton(onClick = onRequestShizuku) { Text("Shizuku İzni") }
             }
         }
 

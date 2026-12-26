@@ -19,6 +19,7 @@ import com.example.model.FontFamilyPreset
 import com.example.model.FontScalePreset
 import com.example.model.FontWeightPreset
 import com.example.model.GameModeConfig
+import com.example.model.GameProfile
 import com.example.model.IconPackStyle
 import com.example.model.IconSizePreset
 import com.example.model.KeyboardLayoutMode
@@ -92,6 +93,19 @@ class PadDeskPreferences(private val context: Context) {
         val KB_FKEY_BINDINGS = stringPreferencesKey("kb_fkey_bindings")
         val FLUENT_STYLE_MIGRATED = booleanPreferencesKey("win11_fluent_style_v1")
         val FREE_DRAG_MIGRATED = booleanPreferencesKey("free_drag_default_v1")
+        val EMPTY_DESKTOP_MIGRATED = booleanPreferencesKey("empty_desktop_v1")
+        val TASKBAR_SMALL_BTN = booleanPreferencesKey("taskbar_small_buttons")
+        val START_EMPTY_DESKTOP = booleanPreferencesKey("start_with_empty_desktop")
+        val ADB_HOST = stringPreferencesKey("adb_host")
+        val ADB_PORT = intPreferencesKey("adb_connect_port")
+        val ADB_AUTO_CONNECT = booleanPreferencesKey("adb_auto_connect")
+        val EXP_VIRTUAL_DISPLAY = booleanPreferencesKey("exp_virtual_display")
+        val RAM_SAVER_ENABLED = booleanPreferencesKey("ram_saver_enabled")
+        val RAM_SAVER_INTERVAL = intPreferencesKey("ram_saver_interval_min")
+        val RAM_SAVER_EXCLUDED = stringSetPreferencesKey("ram_saver_excluded_pkgs")
+        val GM_OVERLAY = booleanPreferencesKey("gm_overlay_enabled")
+        val GM_OVERHEAT = intPreferencesKey("gm_overheat_threshold_c")
+        val GM_PROFILES = stringSetPreferencesKey("gm_game_profiles")
     }
 
     val settingsFlow: Flow<PersonalizationSettings> = context.padDeskDataStore.data
@@ -102,6 +116,7 @@ class PadDeskPreferences(private val context: Context) {
             val dpiRaw = prefs[Keys.CUSTOM_DPI] ?: -1
             val fluentMigrated = prefs[Keys.FLUENT_STYLE_MIGRATED] ?: false
             val freeDragMigrated = prefs[Keys.FREE_DRAG_MIGRATED] ?: false
+            val emptyDesktopMigrated = prefs[Keys.EMPTY_DESKTOP_MIGRATED] ?: false
             PersonalizationSettings(
                 themePreset = if (!fluentMigrated) PadDeskThemePreset.WIN11_FROST else (
                     PadDeskThemePreset.entries.firstOrNull { it.id == prefs[Keys.THEME] }
@@ -144,7 +159,10 @@ class PadDeskPreferences(private val context: Context) {
                     lockLandscape = prefs[Keys.GM_LOCK_LAND] ?: true,
                     enableDndHint = prefs[Keys.GM_DND_HINT] ?: true,
                     protectedPackages = prefs[Keys.GM_PROTECTED] ?: emptySet(),
-                    killTargetPackages = prefs[Keys.GM_KILL_TARGETS] ?: emptySet()
+                    killTargetPackages = prefs[Keys.GM_KILL_TARGETS] ?: emptySet(),
+                    showInGameOverlay = prefs[Keys.GM_OVERLAY] ?: false,
+                    overheatThresholdC = (prefs[Keys.GM_OVERHEAT] ?: 42).coerceIn(36, 55),
+                    gameProfiles = decodeGameProfiles(prefs[Keys.GM_PROFILES])
                 ),
                 targetRefreshRateHz = prefs[Keys.REFRESH_RATE] ?: 144,
                 rotationMode = ScreenRotationMode.entries.firstOrNull { it.id == prefs[Keys.ROTATION_MODE] }
@@ -174,7 +192,16 @@ class PadDeskPreferences(private val context: Context) {
                 keyboardShowFKeys = prefs[Keys.KB_FKEYS] ?: true,
                 keyboardEscReturnsToLauncher = prefs[Keys.KB_ESC_HOME] ?: true,
                 keyboardHeightDp = (prefs[Keys.KB_HEIGHT] ?: 276).coerceIn(220, 380),
-                fKeyBindings = decodeFKeyBindings(prefs[Keys.KB_FKEY_BINDINGS])
+                fKeyBindings = decodeFKeyBindings(prefs[Keys.KB_FKEY_BINDINGS]),
+                taskbarSmallButtons = prefs[Keys.TASKBAR_SMALL_BTN] ?: false,
+                startWithEmptyDesktop = if (!emptyDesktopMigrated) true else (prefs[Keys.START_EMPTY_DESKTOP] ?: true),
+                adbHost = prefs[Keys.ADB_HOST]?.ifBlank { "127.0.0.1" } ?: "127.0.0.1",
+                adbConnectPort = (prefs[Keys.ADB_PORT] ?: 5555).coerceIn(1, 65535),
+                adbAutoConnect = prefs[Keys.ADB_AUTO_CONNECT] ?: true,
+                experimentalVirtualDisplay = prefs[Keys.EXP_VIRTUAL_DISPLAY] ?: false,
+                ramSaverEnabled = prefs[Keys.RAM_SAVER_ENABLED] ?: false,
+                ramSaverIntervalMinutes = (prefs[Keys.RAM_SAVER_INTERVAL] ?: 10).coerceIn(1, 120),
+                ramSaverExcludedPackages = prefs[Keys.RAM_SAVER_EXCLUDED] ?: emptySet()
             )
         }
 
@@ -231,8 +258,21 @@ class PadDeskPreferences(private val context: Context) {
             prefs[Keys.KB_ESC_HOME] = settings.keyboardEscReturnsToLauncher
             prefs[Keys.KB_HEIGHT] = settings.keyboardHeightDp
             prefs[Keys.KB_FKEY_BINDINGS] = encodeFKeyBindings(settings.fKeyBindings)
+            prefs[Keys.TASKBAR_SMALL_BTN] = settings.taskbarSmallButtons
+            prefs[Keys.START_EMPTY_DESKTOP] = settings.startWithEmptyDesktop
+            prefs[Keys.ADB_HOST] = settings.adbHost
+            prefs[Keys.ADB_PORT] = settings.adbConnectPort
+            prefs[Keys.ADB_AUTO_CONNECT] = settings.adbAutoConnect
+            prefs[Keys.EXP_VIRTUAL_DISPLAY] = settings.experimentalVirtualDisplay
+            prefs[Keys.RAM_SAVER_ENABLED] = settings.ramSaverEnabled
+            prefs[Keys.RAM_SAVER_INTERVAL] = settings.ramSaverIntervalMinutes
+            prefs[Keys.RAM_SAVER_EXCLUDED] = settings.ramSaverExcludedPackages
+            prefs[Keys.GM_OVERLAY] = settings.gameModeConfig.showInGameOverlay
+            prefs[Keys.GM_OVERHEAT] = settings.gameModeConfig.overheatThresholdC
+            prefs[Keys.GM_PROFILES] = encodeGameProfiles(settings.gameModeConfig.gameProfiles)
             prefs[Keys.FLUENT_STYLE_MIGRATED] = true
             prefs[Keys.FREE_DRAG_MIGRATED] = true
+            prefs[Keys.EMPTY_DESKTOP_MIGRATED] = true
         }
     }
 
@@ -286,6 +326,19 @@ class PadDeskPreferences(private val context: Context) {
                 val y = parts[1].toFloatOrNull()
                 if (x != null && y != null) k to (x to y) else null
             }
+        }.toMap()
+
+    private fun encodeGameProfiles(map: Map<String, GameProfile>): Set<String> =
+        map.entries.map { (pkg, p) -> "$pkg$SEP_KV${p.refreshRateHz},${p.brightnessFraction},${p.enableDnd}" }.toSet()
+
+    private fun decodeGameProfiles(raw: Set<String>?): Map<String, GameProfile> =
+        decodeStringMap(raw).mapNotNull { (pkg, value) ->
+            val parts = value.split(",")
+            if (parts.size < 3) return@mapNotNull null
+            val hz = parts[0].toIntOrNull() ?: 144
+            val br = parts[1].toFloatOrNull() ?: 0.85f
+            val dnd = parts[2].toBooleanStrictOrNull() ?: true
+            pkg to GameProfile(hz.coerceIn(60, 144), br.coerceIn(0.1f, 1f), dnd)
         }.toMap()
 
     companion object {

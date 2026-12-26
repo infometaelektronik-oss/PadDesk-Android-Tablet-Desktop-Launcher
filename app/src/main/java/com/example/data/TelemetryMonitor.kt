@@ -2,7 +2,10 @@ package com.example.data
 
 import android.app.ActivityManager
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.TrafficStats
+import android.os.BatteryManager
 import com.example.model.ProcessInfoItem
 import com.example.model.TelemetrySnapshot
 import kotlinx.coroutines.Dispatchers
@@ -17,7 +20,11 @@ class TelemetryMonitor(private val context: Context) {
     private val ramHistory = ArrayDeque<Float>()
     private val netHistory = ArrayDeque<Float>()
 
-    suspend fun sample(shizukuGranted: Boolean): TelemetrySnapshot = withContext(Dispatchers.IO) {
+    suspend fun sample(
+        overheatThresholdC: Int = 42,
+        measuredFps: Int = 0
+    ): TelemetrySnapshot = withContext(Dispatchers.IO) {
+        val elevated = ShellBackend.isElevatedReady()
         val am = context.getSystemService(ActivityManager::class.java)
         val memInfo = ActivityManager.MemoryInfo()
         am?.getMemoryInfo(memInfo)
@@ -41,15 +48,20 @@ class TelemetryMonitor(private val context: Context) {
         pushHistory(netHistory, combinedNorm)
 
         val cpuFreqSummary = readCpuFrequencySummary()
-        val cpuPercent = if (shizukuGranted) readCpuViaShizuku() else null
-        val gpuPercent = if (shizukuGranted) ShizukuBridge.readAdrenoGpuBusyPercent() else null
+        val cpuPercent = if (elevated) readCpuViaShell() else null
+        val gpuPercent = if (elevated) ShellBackend.readAdrenoGpuBusyPercent() else null
         val gpuNote = when {
-            gpuPercent != null -> "Adreno GPU canlı veri"
-            shizukuGranted -> "kgsl-3d0 erişilemedi"
-            else -> "Canlı GPU için Shizuku gerekli"
+            gpuPercent != null -> "Adreno GPU (${ShellBackend.activeBackend().label})"
+            elevated -> "kgsl-3d0 erişilemedi"
+            else -> "Canlı GPU için Kablosuz ADB / Shizuku gerekli"
         }
 
-        val processes = readProcesses(am, shizukuGranted)
+        val batteryTempC = readBatteryTempC()
+        val cpuTempC = if (elevated) ShellBackend.readCpuTempC() else null
+        val peakTemp = maxOf(batteryTempC, cpuTempC ?: 0f)
+        val overheatWarning = peakTemp >= overheatThresholdC.toFloat()
+
+        val processes = readProcesses(am)
 
         TelemetrySnapshot(
             ramUsedMb = usedMb,
@@ -62,9 +74,19 @@ class TelemetryMonitor(private val context: Context) {
             cpuFreqSummary = cpuFreqSummary,
             gpuPercent = gpuPercent,
             gpuStatusNote = gpuNote,
+            batteryTempC = batteryTempC,
+            cpuTempC = cpuTempC,
+            fpsEstimate = measuredFps,
+            overheatWarning = overheatWarning,
             processes = processes
         )
     }
+
+    private fun readBatteryTempC(): Float = runCatching {
+        val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val tenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
+        tenths / 10f
+    }.getOrDefault(0f)
 
     private fun readCpuFrequencySummary(): String {
         val coreCount = Runtime.getRuntime().availableProcessors()
@@ -81,15 +103,15 @@ class TelemetryMonitor(private val context: Context) {
         }
     }
 
-    private suspend fun readCpuViaShizuku(): Float? {
-        val res = ShizukuBridge.runCommand("top -n 1 -b 2>/dev/null | head -n 5")
+    private suspend fun readCpuViaShell(): Float? {
+        val res = ShellBackend.runCommand("top -n 1 -b 2>/dev/null | head -n 5")
         if (res.exitCode != 0) return null
         val match = Regex("(\\d+(?:\\.\\d+)?)%idle").find(res.stdout)
         val idle = match?.groupValues?.getOrNull(1)?.toFloatOrNull() ?: return null
         return (100f - idle).coerceIn(0f, 100f)
     }
 
-    private fun readProcesses(am: ActivityManager?, shizukuGranted: Boolean): List<ProcessInfoItem> {
+    private fun readProcesses(am: ActivityManager?): List<ProcessInfoItem> {
         val pm = context.packageManager
         val list = mutableListOf<ProcessInfoItem>()
         val running = runCatching { am?.runningAppProcesses.orEmpty() }.getOrDefault(emptyList())
@@ -116,9 +138,6 @@ class TelemetryMonitor(private val context: Context) {
                 importanceLabel = imp
             )
         }
-        if (shizukuGranted && list.size <= 2) {
-            // Note: callers may also run `ps` in Terminal for deeper process inspection
-        }
         return list
             .distinctBy { "${it.packageName}_${it.pid}" }
             .sortedByDescending { it.memoryMb }
@@ -126,9 +145,9 @@ class TelemetryMonitor(private val context: Context) {
 
     suspend fun killApp(packageName: String): String {
         if (packageName == context.packageName) return "PadDesk kendisini sonlandıramaz."
-        if (ShizukuBridge.hasPermission()) {
-            val res = ShizukuBridge.forceStopPackage(packageName)
-            if (res.exitCode == 0) return "$packageName zorla durduruldu (Shizuku)."
+        if (ShellBackend.isElevatedReady()) {
+            val res = ShellBackend.forceStopPackage(packageName)
+            if (res.exitCode == 0) return "$packageName zorla durduruldu (${res.backend.label})."
         }
         val am = context.getSystemService(ActivityManager::class.java)
         runCatching { am?.killBackgroundProcesses(packageName) }

@@ -98,7 +98,9 @@ data class TaskbarItem(
     val target: ShortcutTarget,
     val appIcon: ImageBitmap? = null,
     val isMinimized: Boolean = false,
-    val isFocused: Boolean = false
+    val isFocused: Boolean = false,
+    val isBackgroundApp: Boolean = false,
+    val packageName: String? = null
 )
 
 enum class NetworkType {
@@ -184,7 +186,7 @@ data class TerminalLine(
 enum class TerminalMode(val displayName: String) {
     SHELL("Android Shell"),
     TERMUX("Termux (Gömülü)"),
-    GUIDE("Shizuku & Kurulum")
+    GUIDE("Kablosuz ADB")
 }
 
 @Immutable
@@ -207,7 +209,11 @@ data class TelemetrySnapshot(
     val cpuPercent: Float? = null,
     val cpuFreqSummary: String = "",
     val gpuPercent: Float? = null,
-    val gpuStatusNote: String = "Shizuku bağlı değil",
+    val gpuStatusNote: String = "ADB / Shizuku bağlı değil",
+    val batteryTempC: Float = 0f,
+    val cpuTempC: Float? = null,
+    val fpsEstimate: Int = 0,
+    val overheatWarning: Boolean = false,
     val processes: List<ProcessInfoItem> = emptyList()
 )
 
@@ -223,9 +229,12 @@ data class DesktopUiState(
     val selectedShortcutId: String? = null,
     val openWindows: List<DesktopWindow> = emptyList(),
     val taskbarItems: List<TaskbarItem> = emptyList(),
+    val backgroundApps: List<DesktopShortcut> = emptyList(),
     val isStartMenuOpen: Boolean = false,
     val startMenuTab: StartMenuTab = StartMenuTab.HOME,
     val startSearchQuery: String = "",
+    val isSearchFlyoutOpen: Boolean = false,
+    val globalSearchQuery: String = "",
     val isActionCenterOpen: Boolean = false,
     val actionCenterTab: ActionCenterTab = ActionCenterTab.QUICK,
     val isAeroPeekActive: Boolean = false,
@@ -244,12 +253,14 @@ data class DesktopUiState(
     val isLoadingApps: Boolean = true,
     val shizukuAvailable: Boolean = false,
     val shizukuPermissionGranted: Boolean = false,
+    val adbState: com.example.data.AdbConnectionState = com.example.data.AdbConnectionState(),
     val termuxInstalled: Boolean = false,
     val terminalMode: TerminalMode = TerminalMode.SHELL,
     val terminalLines: List<TerminalLine> = emptyList(),
     val terminalHistory: List<String> = emptyList(),
     val isTerminalRunning: Boolean = false,
     val telemetry: TelemetrySnapshot = TelemetrySnapshot(),
+    val lastRamSaverNote: String = "Henüz çalışmadı",
     val renameDialogTarget: DesktopShortcut? = null,
     val iconEditDialogTarget: DesktopShortcut? = null,
     val withAppDialogTarget: DesktopShortcut? = null,

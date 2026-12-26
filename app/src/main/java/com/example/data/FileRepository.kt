@@ -6,6 +6,8 @@ import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import android.os.Environment
+import android.os.StatFs
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -19,6 +21,18 @@ data class FileEntry(
     val sizeBytes: Long,
     val lastModified: Long
 )
+
+data class StorageVolumeInfo(
+    val id: String,
+    val name: String,
+    val path: File,
+    val totalBytes: Long,
+    val usedBytes: Long,
+    val freeBytes: Long
+) {
+    val usedFraction: Float
+        get() = if (totalBytes <= 0L) 0f else (usedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+}
 
 class FileRepository(private val context: Context) {
 
@@ -36,8 +50,44 @@ class FileRepository(private val context: Context) {
     fun getDownloadsDirectory(): File =
         File(getRootDirectory(), "İndirilenler").apply { mkdirs() }
 
+    fun getPicturesDirectory(): File =
+        File(getRootDirectory(), "Resimler").apply { mkdirs() }
+
+    fun getMusicDirectory(): File =
+        File(getRootDirectory(), "Müzik").apply { mkdirs() }
+
+    fun getVideosDirectory(): File =
+        File(getRootDirectory(), "Videolar").apply { mkdirs() }
+
     fun getTrashDirectory(): File =
         File(getRootDirectory(), ".trash").apply { mkdirs() }
+
+    fun getStorageVolumes(): List<StorageVolumeInfo> {
+        val list = mutableListOf<StorageVolumeInfo>()
+        fun addVolume(id: String, name: String, dir: File?) {
+            if (dir == null || !dir.exists()) return
+            runCatching {
+                val stat = StatFs(dir.absolutePath)
+                val total = stat.totalBytes
+                val free = stat.availableBytes
+                val used = (total - free).coerceAtLeast(0L)
+                list += StorageVolumeInfo(
+                    id = id,
+                    name = name,
+                    path = dir,
+                    totalBytes = total,
+                    usedBytes = used,
+                    freeBytes = free
+                )
+            }
+        }
+        addVolume("internal_paddesk", "PadDesk Disk (C:)", getRootDirectory())
+        val sharedRoot = runCatching { Environment.getExternalStorageDirectory() }.getOrNull()
+        if (sharedRoot != null && sharedRoot.absolutePath != getRootDirectory().absolutePath) {
+            addVolume("shared_storage", "Dahili Depolama (D:)", sharedRoot)
+        }
+        return list
+    }
 
     private fun getTrashMetaFile(): File =
         File(getTrashDirectory(), "trash_index.txt")
