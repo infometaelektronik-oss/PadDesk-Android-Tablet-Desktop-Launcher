@@ -121,6 +121,7 @@ data class SystemStatus(
     val isCharging: Boolean = false,
     val batteryTempC: Float = 0f,
     val networkType: NetworkType = NetworkType.OFFLINE,
+    val isWifiEnabled: Boolean = false,
     val wifiSsid: String = "",
     val ipAddress: String = "",
     val refreshRateHz: Int = 60,

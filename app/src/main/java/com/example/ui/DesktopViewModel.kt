@@ -29,6 +29,7 @@ import com.example.model.DesktopUiState
 import com.example.model.DesktopWindow
 import com.example.model.FKeyActionType
 import com.example.model.FKeyBinding
+import com.example.model.NetworkType
 import com.example.model.NewItemType
 import com.example.model.NotificationItem
 import com.example.model.PersonalizationSettings
@@ -157,6 +158,7 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
         telemetryJob?.cancel()
         ramSaverJob?.cancel()
         statusJob?.cancel()
+        WirelessAdbClient.stopDiscovery(getApplication())
         GameOverlayController.hide(getApplication())
         super.onCleared()
     }
@@ -174,6 +176,7 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
         statusJob = null
         telemetryJob?.cancel()
         telemetryJob = null
+        WirelessAdbClient.stopDiscovery(getApplication())
         GameOverlayController.hide(getApplication())
     }
 
@@ -182,8 +185,38 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
         lastNeedSeconds = needSeconds
         statusJob?.cancel()
         statusJob = viewModelScope.launch {
+            var prevWifiConnected = _uiState.value.systemStatus.networkType == NetworkType.WIFI
+            var prevWifiEnabled = _uiState.value.systemStatus.isWifiEnabled
             statusMonitor.observeStatus(lastRefreshHz, lastSupportedRates, needSeconds).collect { s ->
+                val wifiNow = s.networkType == NetworkType.WIFI
                 _uiState.update { it.copy(systemStatus = s) }
+
+                if (wifiNow || s.isWifiEnabled) {
+                    if (!prevWifiEnabled && s.isWifiEnabled) {
+                        WirelessAdbClient.startDiscovery(getApplication())
+                    }
+                    if (!prevWifiConnected && wifiNow) {
+                        WirelessAdbClient.startDiscovery(getApplication())
+                        val st = _uiState.value.settings
+                        if (st.adbAutoConnect && !WirelessAdbClient.isConnected() &&
+                            st.adbHost.isNotBlank() && st.adbConnectPort in 1..65535
+                        ) {
+                            launch(Dispatchers.IO) {
+                                val res = runCatching {
+                                    WirelessAdbClient.connect(getApplication(), st.adbHost, st.adbConnectPort)
+                                }.getOrNull()
+                                if (res?.isSuccess == true) {
+                                    refreshDefaultLauncherAndFreeformStatus()
+                                    refreshNotifications()
+                                }
+                            }
+                        }
+                    }
+                } else if (prevWifiEnabled || prevWifiConnected) {
+                    WirelessAdbClient.stopDiscovery(getApplication())
+                }
+                prevWifiConnected = wifiNow
+                prevWifiEnabled = s.isWifiEnabled
             }
         }
     }
@@ -480,6 +513,60 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
                 pushInAppNotification("Freeform", "Pencere Modu Etkin", "enable_freeform_support, force_resizable_activities ve multi_window açıldı.")
             } else {
                 toast("Freeform etkinleştirilemedi: ${res.stderr.ifBlank { "Hata ${res.exitCode}" }}")
+            }
+        }
+    }
+
+    fun rescanWirelessAdb() {
+        val ctx = getApplication<Application>()
+        WirelessAdbClient.rescanDiscovery(ctx)
+        val savedHost = _uiState.value.settings.adbHost.ifBlank { "127.0.0.1" }
+        val savedPort = _uiState.value.settings.adbConnectPort.takeIf { it in 1..65535 } ?: 5555
+        toast("Kablosuz ADB portları taranıyor…")
+        appendTerminalLine("mDNS + TCP port taraması başlatıldı…", TerminalLine.Kind.SYSTEM)
+        viewModelScope.launch {
+            val local5555Open = WirelessAdbClient.probeEndpoint("127.0.0.1", 5555)
+            val savedOpen = if (savedHost == "127.0.0.1" && savedPort == 5555) {
+                local5555Open
+            } else {
+                WirelessAdbClient.probeEndpoint(savedHost, savedPort)
+            }
+            val msg = buildString {
+                append("Tarama sonucu: 127.0.0.1:5555=")
+                append(if (local5555Open) "AÇIK" else "kapalı")
+                if (!(savedHost == "127.0.0.1" && savedPort == 5555)) {
+                    append(", $savedHost:$savedPort=")
+                    append(if (savedOpen) "AÇIK" else "kapalı")
+                }
+            }
+            appendTerminalLine(msg, TerminalLine.Kind.SYSTEM)
+            toast(if (local5555Open || savedOpen) "Açık ADB portu bulundu!" else "Açık TCP port bulunamadı. mDNS bekleniyor…")
+        }
+    }
+
+    fun runFreeformDiagnostics() {
+        setTerminalMode(TerminalMode.SHELL)
+        openSystemWindow(SystemToolType.TERMINAL)
+        viewModelScope.launch {
+            val report = ShellBackend.diagnoseFreeformEnvironment()
+            report.lines().forEach { line ->
+                appendTerminalLine(line, TerminalLine.Kind.OUTPUT)
+            }
+            toast("Teşhis raporu Komut Penceresinde gösterildi.")
+        }
+    }
+
+    fun clearVirtualDisplay() {
+        viewModelScope.launch {
+            if (!ShellBackend.isElevatedReady()) {
+                toast("Sanal ekranı temizlemek için Kablosuz ADB veya Shizuku gerekli.")
+                return@launch
+            }
+            val res = ShellBackend.clearOverlayDisplays()
+            if (res.exitCode == 0) {
+                toast("Deneysel sanal ekran temizlendi.")
+            } else {
+                toast("Temizlenemedi: ${res.stderr.ifBlank { "Hata ${res.exitCode}" }}")
             }
         }
     }
@@ -1016,7 +1103,7 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
                 }
                 val snapMode = settings.appSnapModes[target.packageName] ?: WindowSnapMode.FREE
                 viewModelScope.launch {
-                    val ok = appRepo.launchAndroidApp(
+                    val launchResult = appRepo.launchAndroidApp(
                         packageName = target.packageName,
                         activityName = target.activityName,
                         useFreeform = useFreeform,
@@ -1025,14 +1112,19 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
                         screenHeightPx = screenHeightPx,
                         tryVirtualDisplay = settings.experimentalVirtualDisplay
                     )
-                    if (!ok) {
-                        toast("${shortcut.label} başlatılamadı.")
+                    if (!launchResult.success) {
+                        toast(launchResult.detail.ifBlank { "${shortcut.label} başlatılamadı." })
                     } else {
+                        if (launchResult.detail.isNotBlank()) {
+                            toast(launchResult.detail)
+                        }
+                        delay(500L)
                         val snap = telemetryMonitor.sample(
                             overheatThresholdC = gm.overheatThresholdC,
                             measuredFps = _uiState.value.systemStatus.refreshRateHz
                         )
-                        val bgApps = computeBackgroundApps(snap.processes, _uiState.value.installedApps)
+                        val extraRecent = ShellBackend.listRecentPackages()
+                        val bgApps = computeBackgroundApps(snap.processes, _uiState.value.installedApps, extraRecent)
                         _uiState.update { s ->
                             s.copy(
                                 telemetry = snap,
@@ -1436,7 +1528,8 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
 
     private fun computeBackgroundApps(
         processes: List<com.example.model.ProcessInfoItem>,
-        installedApps: List<DesktopShortcut>
+        installedApps: List<DesktopShortcut>,
+        extraRecentPackages: List<String> = emptyList()
     ): List<DesktopShortcut> {
         val ownPkg = getApplication<Application>().packageName
         val appByPkg = installedApps
@@ -1445,8 +1538,7 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
                 pkg to sc
             }
             .toMap()
-        return processes
-            .map { it.packageName }
+        return (processes.map { it.packageName } + extraRecentPackages)
             .distinct()
             .filter { it != ownPkg }
             .mapNotNull { appByPkg[it] }
@@ -1563,7 +1655,8 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
                             overheatThresholdC = cur.settings.gameModeConfig.overheatThresholdC,
                             measuredFps = cur.systemStatus.refreshRateHz
                         )
-                        val bgApps = computeBackgroundApps(snap.processes, cur.installedApps)
+                        val extraRecent = ShellBackend.listRecentPackages()
+                        val bgApps = computeBackgroundApps(snap.processes, cur.installedApps, extraRecent)
                         _uiState.update { s ->
                             s.copy(
                                 telemetry = snap,
@@ -1599,7 +1692,8 @@ class DesktopViewModel(application: Application) : AndroidViewModel(application)
                 overheatThresholdC = cur.settings.gameModeConfig.overheatThresholdC,
                 measuredFps = cur.systemStatus.refreshRateHz
             )
-            val bgApps = computeBackgroundApps(snap.processes, cur.installedApps)
+            val extraRecent = ShellBackend.listRecentPackages()
+            val bgApps = computeBackgroundApps(snap.processes, cur.installedApps, extraRecent)
             _uiState.update { s ->
                 s.copy(
                     telemetry = snap,

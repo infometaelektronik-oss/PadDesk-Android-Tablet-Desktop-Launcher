@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
@@ -73,6 +74,8 @@ fun TerminalWindow(
     onAdbPair: (String, Int, String) -> Unit = { _, _, _ -> },
     onAdbConnect: (String, Int) -> Unit = { _, _ -> },
     onAdbDisconnect: () -> Unit = {},
+    onRescanAdb: () -> Unit = {},
+    onDiagnoseFreeform: () -> Unit = {},
     onRefreshStatus: () -> Unit,
     onToast: (String) -> Unit
 ) {
@@ -134,6 +137,8 @@ fun TerminalWindow(
                 onAdbPair = onAdbPair,
                 onAdbConnect = onAdbConnect,
                 onAdbDisconnect = onAdbDisconnect,
+                onRescanAdb = onRescanAdb,
+                onDiagnoseFreeform = onDiagnoseFreeform,
                 onRefreshStatus = onRefreshStatus,
                 onCopy = {
                     clipboard.setText(AnnotatedString(it))
@@ -249,6 +254,8 @@ private fun WirelessAdbSetupPane(
     onAdbPair: (String, Int, String) -> Unit,
     onAdbConnect: (String, Int) -> Unit,
     onAdbDisconnect: () -> Unit,
+    onRescanAdb: () -> Unit,
+    onDiagnoseFreeform: () -> Unit,
     onRefreshStatus: () -> Unit,
     onCopy: (String) -> Unit
 ) {
@@ -264,13 +271,35 @@ private fun WirelessAdbSetupPane(
     ) {
         Text("Dahili Kablosuz ADB İstemcisi (PadDesk)", style = MaterialTheme.typography.titleMedium, color = style.textPrimary)
 
+        val discoveredLine = buildString {
+            if (adbState.discoveredHost != null && adbState.discoveredConnectPort != null) {
+                append("\nBulunan Bağlantı Portu: ${adbState.discoveredHost}:${adbState.discoveredConnectPort}")
+            }
+            if (adbState.discoveredHost != null && adbState.discoveredPairingPort != null) {
+                append("\nBulunan Eşleştirme Portu: ${adbState.discoveredHost}:${adbState.discoveredPairingPort}")
+            }
+        }
         GuideBox(
             title = "Canlı Durum",
             body = "Kablosuz ADB: ${adbState.statusText}\n" +
                 "RSA Parmak İzi: ${adbState.keyFingerprint.ifBlank { "—" }}\n" +
                 "Shizuku (Yedek): ${if (shizukuPermissionGranted) "Yetkili" else if (shizukuAvailable) "Çalışıyor" else "Kapalı"}\n" +
-                "Gömülü Termux: ${if (termuxInstalled) "Yüklü (com.termux)" else "Yüklü değil"}"
+                "Gömülü Termux: ${if (termuxInstalled) "Yüklü (com.termux)" else "Yüklü değil"}" +
+                discoveredLine
         )
+
+        if (adbState.discoveredHost != null && adbState.discoveredConnectPort != null) {
+            OutlinedButton(
+                onClick = {
+                    host = adbState.discoveredHost
+                    connectPortText = adbState.discoveredConnectPort.toString()
+                    onAdbConnect(adbState.discoveredHost, adbState.discoveredConnectPort)
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Bulunan Porta Bağlan (${adbState.discoveredHost}:${adbState.discoveredConnectPort})")
+            }
+        }
 
         adbState.lastError?.let { err ->
             Text(err, style = MaterialTheme.typography.labelSmall, color = style.warningAmber)
@@ -328,6 +357,21 @@ private fun WirelessAdbSetupPane(
             }
             if (adbState.isConnected) {
                 OutlinedButton(onClick = onAdbDisconnect) { Text("Kes") }
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = onRescanAdb,
+                modifier = Modifier.weight(1f).testTag("adb_rescan_button")
+            ) {
+                Text("Ağ / Port Tara")
+            }
+            OutlinedButton(
+                onClick = onDiagnoseFreeform,
+                modifier = Modifier.weight(1f).testTag("adb_diagnose_freeform_button")
+            ) {
+                Text("Pencere Modu Teşhisi")
             }
         }
 

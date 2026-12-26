@@ -8,15 +8,20 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.ResolveInfo
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.AdbConnectionState
 import com.example.data.AppInfoRepository
 import com.example.data.DesktopRules
+import com.example.data.ShellBackend
+import com.example.data.WirelessAdbClient
 import com.example.model.DesktopShortcut
 import com.example.model.ShortcutTarget
+import com.example.model.SystemStatus
 import com.example.model.SystemToolType
 import com.example.model.defaultFKeyBindings
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -138,5 +143,63 @@ class PadDeskStartupTest {
         val defaults = com.example.model.PersonalizationSettings()
         assertEquals(com.example.model.PadDeskThemePreset.WIN11_FROST, defaults.themePreset)
         assertEquals(com.example.model.IconPackStyle.FLUENT_3D, defaults.iconPack)
+    }
+
+    @Test
+    fun wirelessAdb_parseShellResponse_extractsExitCodeAndDetectsAospErrors() {
+        val okRes = WirelessAdbClient.parseShellResponse("1\r\n__PD_RC__:0\r\n")
+        assertEquals(0, okRes.exitCode)
+        assertEquals("1", okRes.stdout)
+        assertEquals("", okRes.stderr)
+
+        val failRc = WirelessAdbClient.parseShellResponse("permission denied\n__PD_RC__:126\n")
+        assertEquals(126, failRc.exitCode)
+        assertEquals("permission denied", failRc.stderr)
+
+        val unknownOpt = WirelessAdbClient.parseShellResponse(
+            "Error: Unknown option: --bounds\n__PD_RC__:0\n"
+        )
+        assertEquals(1, unknownOpt.exitCode)
+        assertTrue(unknownOpt.stderr.contains("Unknown option", ignoreCase = true))
+
+        val secErr = WirelessAdbClient.parseShellResponse(
+            "java.lang.SecurityException: Permission denial\n__PD_RC__:0\n"
+        )
+        assertEquals(1, secErr.exitCode)
+        assertTrue(secErr.stderr.contains("SecurityException"))
+    }
+
+    @Test
+    fun shellBackend_extractTaskId_supportsAospAndAndroid14Formats() {
+        val stackListDump = """
+            RootTask id=1 bounds=[0,0][2880,1800] displayId=0 userId=0
+              taskId=42: com.tencent.ig/com.epicgames.ue4.GameActivity bounds=[100,100][1500,900]
+        """.trimIndent()
+        assertEquals(42, ShellBackend.extractTaskId(stackListDump, "com.tencent.ig"))
+
+        val activitiesDump = """
+            * Task{9ab12cd #108 type=standard A=10241:com.android.chrome U=0 visible=true}
+            * Task{5ef34aa #109 type=standard I=com.example.demo/.MainActivity U=0 visible=false}
+        """.trimIndent()
+        assertEquals(108, ShellBackend.extractTaskId(activitiesDump, "com.android.chrome"))
+        assertEquals(109, ShellBackend.extractTaskId(activitiesDump, "com.example.demo"))
+
+        val legacyDump = "id=77 visible=true com.spotify.music/com.spotify.music.MainActivity"
+        assertEquals(77, ShellBackend.extractTaskId(legacyDump, "com.spotify.music"))
+
+        // Escaped dots must not match arbitrary characters
+        assertNull(ShellBackend.extractTaskId("taskId=99: comXtencentXig/Main", "com.tencent.ig"))
+    }
+
+    @Test
+    fun systemStatusAndAdbState_haveSafeWifiAndDiscoveryDefaults() {
+        val status = SystemStatus()
+        assertFalse(status.isWifiEnabled)
+
+        val adb = AdbConnectionState()
+        assertFalse(adb.isConnected)
+        assertNull(adb.discoveredHost)
+        assertNull(adb.discoveredConnectPort)
+        assertNull(adb.discoveredPairingPort)
     }
 }

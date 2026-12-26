@@ -54,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -108,6 +109,8 @@ fun SettingsWindow(
     onOpenSystemUiWindow: () -> Unit,
     onOpenGameModeWindow: () -> Unit,
     onOpenWirelessAdb: () -> Unit = {},
+    onDiagnoseFreeform: () -> Unit = {},
+    onClearVirtualDisplay: () -> Unit = {},
     onApplySystemClockBlacklist: (Boolean) -> Unit
 ) {
     val style = LocalPadDeskStyle.current
@@ -384,7 +387,9 @@ fun SettingsWindow(
                     installedApps = installedApps,
                     isFreeformSystemEnabled = isFreeformSystemEnabled,
                     onUpdateSettings = onUpdateSettings,
-                    onEnableGlobalFreeform = onEnableGlobalFreeform
+                    onEnableGlobalFreeform = onEnableGlobalFreeform,
+                    onDiagnoseFreeform = onDiagnoseFreeform,
+                    onClearVirtualDisplay = onClearVirtualDisplay
                 )
 
                 Win11SettingsCategory.GAME_MODE -> ScrollPane {
@@ -448,7 +453,9 @@ private fun AppsWindowModePane(
     installedApps: List<DesktopShortcut>,
     isFreeformSystemEnabled: Boolean,
     onUpdateSettings: ((PersonalizationSettings) -> PersonalizationSettings) -> Unit,
-    onEnableGlobalFreeform: () -> Unit
+    onEnableGlobalFreeform: () -> Unit,
+    onDiagnoseFreeform: () -> Unit = {},
+    onClearVirtualDisplay: () -> Unit = {}
 ) {
     val style = LocalPadDeskStyle.current
     var query by remember { mutableStateOf("") }
@@ -471,6 +478,20 @@ private fun AppsWindowModePane(
                 color = if (isFreeformSystemEnabled) style.neonGreen else style.warningAmber
             )
             Button(onClick = onEnableGlobalFreeform) { Text("ADB / Shizuku ile Freeform Etkinleştir") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = onDiagnoseFreeform,
+                    modifier = Modifier.weight(1f).testTag("settings_diagnose_freeform_button")
+                ) {
+                    Text("Pencere Modu Teşhisi")
+                }
+                OutlinedButton(
+                    onClick = onClearVirtualDisplay,
+                    modifier = Modifier.weight(1f).testTag("settings_clear_virtual_display_button")
+                ) {
+                    Text("Sanal Ekranı Temizle")
+                }
+            }
         }
 
         OutlinedTextField(

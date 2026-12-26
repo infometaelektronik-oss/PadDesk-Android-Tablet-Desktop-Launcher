@@ -342,6 +342,8 @@ fun PadDeskDesktopScreen(
                                 onAdbPair = viewModel::pairWirelessAdb,
                                 onAdbConnect = viewModel::connectWirelessAdb,
                                 onAdbDisconnect = viewModel::disconnectWirelessAdb,
+                                onRescanAdb = viewModel::rescanWirelessAdb,
+                                onDiagnoseFreeform = viewModel::runFreeformDiagnostics,
                                 onRefreshStatus = viewModel::refreshIntegrationsStatus,
                                 onToast = viewModel::toast
                             )
@@ -388,6 +390,8 @@ fun PadDeskDesktopScreen(
                                     viewModel.setTerminalMode(TerminalMode.GUIDE)
                                     viewModel.openSystemWindow(SystemToolType.TERMINAL)
                                 },
+                                onDiagnoseFreeform = viewModel::runFreeformDiagnostics,
+                                onClearVirtualDisplay = viewModel::clearVirtualDisplay,
                                 onApplySystemClockBlacklist = viewModel::applySystemClockBlacklist
                             )
                         }
@@ -475,6 +479,7 @@ fun PadDeskDesktopScreen(
                     ActionCenterPanel(
                         activeTab = uiState.actionCenterTab,
                         settings = uiState.settings,
+                        systemStatus = uiState.systemStatus,
                         notifications = uiState.notifications,
                         shizukuReady = elevatedReady,
                         onSelectTab = viewModel::selectActionCenterTab,

@@ -60,10 +60,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.ActionCenterTab
 import com.example.model.IconPackStyle
+import com.example.model.NetworkType
 import com.example.model.NotificationItem
 import com.example.model.PadDeskThemePreset
 import com.example.model.PersonalizationSettings
 import com.example.model.ScreenRotationMode
+import com.example.model.SystemStatus
 import com.example.ui.theme.LocalPadDeskStyle
 
 /**
@@ -74,6 +76,7 @@ import com.example.ui.theme.LocalPadDeskStyle
 fun ActionCenterPanel(
     activeTab: ActionCenterTab,
     settings: PersonalizationSettings,
+    systemStatus: SystemStatus = SystemStatus(),
     notifications: List<NotificationItem>,
     shizukuReady: Boolean,
     onSelectTab: (ActionCenterTab) -> Unit,
@@ -149,7 +152,14 @@ fun ActionCenterPanel(
             } else {
                 // Quick toggles (Oyun Modu supports LONG PRESS -> full Game Mode panel!)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    QuickTile(Icons.Filled.Wifi, "Wi-Fi", true, Modifier.weight(1f)) {
+                    val wifiConnected = systemStatus.networkType == NetworkType.WIFI
+                    val wifiTileActive = wifiConnected || systemStatus.isWifiEnabled
+                    val wifiTileLabel = when {
+                        wifiConnected -> "Wi-Fi Bağlı"
+                        systemStatus.isWifiEnabled -> "Wi-Fi Açık"
+                        else -> "Wi-Fi Kapalı"
+                    }
+                    QuickTile(Icons.Filled.Wifi, wifiTileLabel, wifiTileActive, Modifier.weight(1f)) {
                         runCatching { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
                     }
                     QuickTile(Icons.Filled.Bluetooth, "Bluetooth", false, Modifier.weight(1f)) {

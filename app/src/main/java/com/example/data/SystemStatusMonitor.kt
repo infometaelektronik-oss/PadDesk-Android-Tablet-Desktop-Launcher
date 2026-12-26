@@ -8,6 +8,8 @@ import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import androidx.core.content.ContextCompat
 import com.example.model.NetworkType
@@ -47,6 +49,9 @@ class SystemStatusMonitor(private val context: Context) {
         supportedRates: List<Int>,
         needSeconds: Boolean
     ): Flow<SystemStatus> = callbackFlow {
+        val cm = runCatching { context.getSystemService(ConnectivityManager::class.java) }.getOrNull()
+        val wm = runCatching { context.applicationContext.getSystemService(WifiManager::class.java) }.getOrNull()
+
         val t0 = formatTimeFields(Date())
         var current = SystemStatus(
             time24 = t0[0],
@@ -57,11 +62,14 @@ class SystemStatusMonitor(private val context: Context) {
             batteryPercent = readBatteryPercent(),
             isCharging = readIsCharging(),
             batteryTempC = readBatteryTempC(),
-            networkType = readNetworkType(),
-            ipAddress = readLocalIpAddress(),
+            networkType = readNetworkType(cm, wm),
+            isWifiEnabled = readIsWifiEnabled(wm),
+            wifiSsid = readWifiSsid(wm),
+            ipAddress = readLocalIpAddress(cm),
             refreshRateHz = refreshRateHz,
             supportedRefreshRates = supportedRates
         )
+
         fun updateAndEmit(transform: (SystemStatus) -> SystemStatus) {
             val next = synchronized(stateLock) {
                 current = transform(current)
@@ -69,6 +77,22 @@ class SystemStatusMonitor(private val context: Context) {
             }
             trySend(next)
         }
+
+        fun refreshNetwork(excluding: Network? = null) {
+            val wifiOn = readIsWifiEnabled(wm)
+            val netType = readNetworkType(cm, wm, excluding)
+            val ip = readLocalIpAddress(cm, excluding)
+            val ssid = if (netType == NetworkType.WIFI) readWifiSsid(wm) else ""
+            updateAndEmit { prev ->
+                prev.copy(
+                    networkType = netType,
+                    isWifiEnabled = wifiOn,
+                    wifiSsid = ssid.ifBlank { if (netType == NetworkType.WIFI) prev.wifiSsid else "" },
+                    ipAddress = ip.ifBlank { if (netType == NetworkType.OFFLINE) "" else prev.ipAddress }
+                )
+            }
+        }
+
         trySend(current)
 
         val batteryReceiver = object : BroadcastReceiver() {
@@ -101,35 +125,90 @@ class SystemStatusMonitor(private val context: Context) {
             )
         }
 
-        val connectivityManager = runCatching {
-            context.getSystemService(ConnectivityManager::class.java)
-        }.getOrNull()
-        val networkCallback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                updateAndEmit {
-                    it.copy(networkType = readNetworkType(), ipAddress = readLocalIpAddress())
-                }
-            }
-
-            override fun onLost(network: Network) {
-                updateAndEmit {
-                    it.copy(networkType = readNetworkType(), ipAddress = readLocalIpAddress())
-                }
-            }
-
-            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                updateAndEmit {
-                    it.copy(networkType = mapCapabilities(caps), ipAddress = readLocalIpAddress())
-                }
-            }
-
-            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                updateAndEmit {
-                    it.copy(ipAddress = extractIpv4(linkProperties))
+        // Listen directly to Wi-Fi hardware state changes (ON/OFF/ENABLING/CONNECTING)
+        val wifiReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    WifiManager.WIFI_STATE_CHANGED_ACTION -> {
+                        val state = intent.getIntExtra(WifiManager.EXTRA_WIFI_STATE, WifiManager.WIFI_STATE_UNKNOWN)
+                        val enabled = state == WifiManager.WIFI_STATE_ENABLED
+                        updateAndEmit { it.copy(isWifiEnabled = enabled) }
+                        refreshNetwork()
+                    }
+                    WifiManager.NETWORK_STATE_CHANGED_ACTION -> {
+                        refreshNetwork()
+                    }
                 }
             }
         }
-        runCatching { connectivityManager?.registerDefaultNetworkCallback(networkCallback) }
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+                addAction(WifiManager.NETWORK_STATE_CHANGED_ACTION)
+            }
+            ContextCompat.registerReceiver(
+                context,
+                wifiReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }
+
+        // Track default internet network changes
+        val defaultCallback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = refreshNetwork()
+            override fun onLost(network: Network) {
+                refreshNetwork(excluding = network)
+                launch {
+                    delay(200L)
+                    refreshNetwork()
+                }
+            }
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = refreshNetwork()
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                val ipv4 = extractIpv4(linkProperties)
+                if (ipv4.isNotBlank()) {
+                    updateAndEmit { it.copy(ipAddress = ipv4, isWifiEnabled = readIsWifiEnabled(wm)) }
+                } else {
+                    refreshNetwork()
+                }
+            }
+        }
+        runCatching { cm?.registerDefaultNetworkCallback(defaultCallback) }
+
+        // Dedicated Wi-Fi transport callback so local/non-validated Wi-Fi is detected immediately
+        val wifiCallback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = refreshNetwork()
+            override fun onLost(network: Network) {
+                refreshNetwork(excluding = network)
+                launch {
+                    delay(200L)
+                    refreshNetwork()
+                }
+            }
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = refreshNetwork()
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                val ipv4 = extractIpv4(linkProperties)
+                if (ipv4.isNotBlank()) {
+                    updateAndEmit {
+                        it.copy(
+                            networkType = NetworkType.WIFI,
+                            isWifiEnabled = true,
+                            ipAddress = ipv4,
+                            wifiSsid = readWifiSsid(wm).ifBlank { it.wifiSsid }
+                        )
+                    }
+                } else {
+                    refreshNetwork()
+                }
+            }
+        }
+        runCatching {
+            val wifiReq = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+            cm?.registerNetworkCallback(wifiReq, wifiCallback)
+        }
 
         val clockJob = launch {
             while (true) {
@@ -156,7 +235,9 @@ class SystemStatusMonitor(private val context: Context) {
         awaitClose {
             clockJob.cancel()
             runCatching { context.unregisterReceiver(batteryReceiver) }
-            runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
+            runCatching { context.unregisterReceiver(wifiReceiver) }
+            runCatching { cm?.unregisterNetworkCallback(defaultCallback) }
+            runCatching { cm?.unregisterNetworkCallback(wifiCallback) }
         }
     }
 
@@ -179,12 +260,59 @@ class SystemStatusMonitor(private val context: Context) {
         (intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10f
     }.getOrDefault(0f)
 
-    private fun readNetworkType(): NetworkType = runCatching {
-        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching NetworkType.OFFLINE
-        val active = cm.activeNetwork ?: return@runCatching NetworkType.OFFLINE
-        val caps = cm.getNetworkCapabilities(active) ?: return@runCatching NetworkType.OFFLINE
-        mapCapabilities(caps)
+    private fun readIsWifiEnabled(wm: WifiManager?): Boolean = runCatching {
+        wm?.isWifiEnabled == true
+    }.getOrDefault(false)
+
+    @Suppress("DEPRECATION")
+    private fun readWifiSsid(wm: WifiManager?): String = runCatching {
+        val info = wm?.connectionInfo ?: return@runCatching ""
+        val raw = info.ssid?.trim()?.removePrefix("\"")?.removeSuffix("\"").orEmpty()
+        if (raw.isBlank() || raw.equals("<unknown ssid>", ignoreCase = true) || raw == "0x") "" else raw
+    }.getOrDefault("")
+
+    @Suppress("DEPRECATION")
+    private fun readNetworkType(
+        cm: ConnectivityManager?,
+        wm: WifiManager?,
+        excluding: Network? = null
+    ): NetworkType = runCatching {
+        if (cm == null) return@runCatching NetworkType.OFFLINE
+
+        // Prefer active default network unless excluded
+        val active = cm.activeNetwork?.takeIf { it != excluding }
+        if (active != null) {
+            val activeCaps = cm.getNetworkCapabilities(active)
+            if (activeCaps != null) {
+                val mapped = mapCapabilities(activeCaps)
+                if (mapped == NetworkType.WIFI) return@runCatching NetworkType.WIFI
+                if (mapped != NetworkType.OFFLINE && !hasConnectedWifiNetwork(cm, excluding)) {
+                    return@runCatching mapped
+                }
+            }
+        }
+
+        // Scan all networks so local/unvalidated Wi-Fi is still detected immediately
+        val all = cm.allNetworks.filter { it != excluding }
+        var fallback = NetworkType.OFFLINE
+        for (net in all) {
+            val caps = cm.getNetworkCapabilities(net) ?: continue
+            val mapped = mapCapabilities(caps)
+            if (mapped == NetworkType.WIFI) return@runCatching NetworkType.WIFI
+            if (fallback == NetworkType.OFFLINE && mapped != NetworkType.OFFLINE) {
+                fallback = mapped
+            }
+        }
+        if (fallback != NetworkType.OFFLINE) return@runCatching fallback
+        NetworkType.OFFLINE
     }.getOrDefault(NetworkType.OFFLINE)
+
+    @Suppress("DEPRECATION")
+    private fun hasConnectedWifiNetwork(cm: ConnectivityManager, excluding: Network?): Boolean = runCatching {
+        cm.allNetworks.any { net ->
+            net != excluding && cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        }
+    }.getOrDefault(false)
 
     private fun mapCapabilities(caps: NetworkCapabilities): NetworkType = when {
         caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> NetworkType.WIFI
@@ -193,9 +321,20 @@ class SystemStatusMonitor(private val context: Context) {
         else -> NetworkType.OFFLINE
     }
 
-    private fun readLocalIpAddress(): String = runCatching {
-        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching ""
-        val active = cm.activeNetwork ?: return@runCatching ""
+    @Suppress("DEPRECATION")
+    private fun readLocalIpAddress(cm: ConnectivityManager?, excluding: Network? = null): String = runCatching {
+        if (cm == null) return@runCatching ""
+        // Prefer Wi-Fi IPv4 if connected
+        for (net in cm.allNetworks) {
+            if (net == excluding) continue
+            val caps = cm.getNetworkCapabilities(net) ?: continue
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                val props = cm.getLinkProperties(net) ?: continue
+                val ip = extractIpv4(props)
+                if (ip.isNotBlank()) return@runCatching ip
+            }
+        }
+        val active = cm.activeNetwork?.takeIf { it != excluding } ?: return@runCatching ""
         val props = cm.getLinkProperties(active) ?: return@runCatching ""
         extractIpv4(props)
     }.getOrDefault("")

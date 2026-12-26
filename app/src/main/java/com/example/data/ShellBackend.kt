@@ -60,20 +60,113 @@ object ShellBackend {
         return res.exitCode == 0 && res.stdout.trim() == "1"
     }
 
+    internal fun extractTaskId(dumpOutput: String, packageName: String): Int? {
+        val safePkg = packageName.replace(Regex("[^a-zA-Z0-9._]"), "")
+        if (safePkg.isBlank() || dumpOutput.isBlank()) return null
+        val escaped = Regex.escape(safePkg)
+        val patterns = listOf(
+            // AOSP `am stack list`: taskId=123: com.example.app/
+            Regex("taskId=(\\d+):\\s*$escaped/"),
+            // Android 13/14 `dumpsys activity activities`: * Task{... #123 ... A=10234:com.example.app
+            Regex("Task\\{[^\\n]*#(\\d+)[^\\n]*(?:A=\\d+:|I=)$escaped(?:[\\s/}]|$)"),
+            // Legacy format: id=123 ... com.example.app/
+            Regex("id=(\\d+)[^\\n]*$escaped/")
+        )
+        for (regex in patterns) {
+            val id = regex.find(dumpOutput)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            if (id != null) return id
+        }
+        return null
+    }
+
     suspend fun launchFreeformViaShell(
         packageName: String,
         activityName: String,
-        left: Int,
-        top: Int,
-        right: Int,
-        bottom: Int,
         displayId: Int? = null
     ): ShellResult {
         val safePkg = packageName.replace(Regex("[^a-zA-Z0-9._]"), "")
         val safeAct = activityName.replace(Regex("[^a-zA-Z0-9._$]"), "")
         val displayFlag = displayId?.let { "--display $it " }.orEmpty()
-        val cmd = "am start $displayFlag--windowingMode 5 --bounds $left,$top,$right,$bottom -n $safePkg/$safeAct"
-        return runCommand(cmd)
+        // AOSP `am start` does NOT accept `--bounds`; bounds are applied afterwards via `am task resize`.
+        val primary = runCommand("am start $displayFlag--windowingMode 5 -n $safePkg/$safeAct")
+        if (primary.exitCode == 0 &&
+            !primary.stdout.contains("Unknown option", ignoreCase = true) &&
+            !primary.stdout.contains("Error type ", ignoreCase = true)
+        ) {
+            return primary
+        }
+        return runCommand("cmd activity start-activity $displayFlag--windowingMode 5 -n $safePkg/$safeAct")
+    }
+
+    suspend fun resizeTaskForPackage(
+        packageName: String,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int
+    ): ShellResult {
+        if (!isElevatedReady()) return ShellResult(-1, "", "Yetki yok", usedShizuku = false)
+        val safePkg = packageName.replace(Regex("[^a-zA-Z0-9._]"), "")
+        val dump = runCommand("am stack list 2>/dev/null || dumpsys activity activities 2>/dev/null | head -n 400")
+        if (dump.exitCode != 0 || dump.stdout.isBlank()) {
+            return ShellResult(-1, "", "Görev listesi okunamadı", usedShizuku = false)
+        }
+        val taskId = extractTaskId(dump.stdout, safePkg)
+            ?: return ShellResult(-1, "", "$safePkg görev kimliği bulunamadı", usedShizuku = false)
+        val primary = runCommand("am task resize $taskId $left $top $right $bottom")
+        if (primary.exitCode == 0 && !primary.stdout.contains("Unknown", ignoreCase = true)) {
+            return primary
+        }
+        return runCommand("cmd activity task resize $taskId $left $top $right $bottom")
+    }
+
+    suspend fun clearOverlayDisplays(): ShellResult =
+        runCommand("settings delete global overlay_display_devices")
+
+    suspend fun diagnoseFreeformEnvironment(): String = withContext(Dispatchers.IO) {
+        val backend = activeBackend()
+        val adbState = WirelessAdbClient.state.value
+        val sb = StringBuilder()
+        sb.appendLine("=== PadDesk Pencere Modu & ADB Teşhis Raporu ===")
+        sb.appendLine("Aktif Köprü: ${backend.label}")
+        sb.appendLine("Kablosuz ADB: ${adbState.statusText}")
+        if (adbState.discoveredHost != null) {
+            sb.appendLine("mDNS Bulunan: ${adbState.discoveredHost} (bağlantı=${adbState.discoveredConnectPort ?: "-"}, eşleştirme=${adbState.discoveredPairingPort ?: "-"})")
+        }
+        sb.appendLine("Shizuku: ${if (ShizukuBridge.hasPermission()) "Yetkili" else if (ShizukuBridge.isBinderAvailable()) "Çalışıyor (izin yok)" else "Kapalı"}")
+        if (!isElevatedReady()) {
+            sb.appendLine("Not: Sistem Freeform bayraklarını okumak ve değiştirmek için Kablosuz ADB veya Shizuku bağlantısı gerekir.")
+            return@withContext sb.toString().trimEnd()
+        }
+        suspend fun readSetting(key: String): String {
+            val res = runCommand("settings get global $key")
+            return if (res.exitCode == 0) res.stdout.trim().ifBlank { "null" } else "hata(${res.exitCode})"
+        }
+        sb.appendLine("enable_freeform_support = ${readSetting("enable_freeform_support")}")
+        sb.appendLine("force_resizable_activities = ${readSetting("force_resizable_activities")}")
+        sb.appendLine("enable_non_resizable_multi_window = ${readSetting("enable_non_resizable_multi_window")}")
+        sb.appendLine("overlay_display_devices = ${readSetting("overlay_display_devices")}")
+        val displays = runCommand("dumpsys display 2>/dev/null | grep -E 'mDisplayId=' | head -n 10")
+        sb.appendLine("Ekranlar:")
+        if (displays.exitCode == 0 && displays.stdout.isNotBlank()) {
+            displays.stdout.lines().forEach { sb.appendLine("  ${it.trim()}") }
+        } else {
+            sb.appendLine("  (okunamadı)")
+        }
+        sb.toString().trimEnd()
+    }
+
+    suspend fun listRecentPackages(): List<String> {
+        if (!isElevatedReady()) return emptyList()
+        val res = runCommand("dumpsys activity recents 2>/dev/null | grep -E 'realActivity=|affinity=' | head -n 40")
+        if (res.exitCode != 0 || res.stdout.isBlank()) return emptyList()
+        val pkgRegex = Regex("(?:realActivity=|affinity=[^:]*:|A=\\d+:)([a-zA-Z0-9._]+)")
+        return pkgRegex.findAll(res.stdout)
+            .mapNotNull { it.groupValues.getOrNull(1) }
+            .filter { it.contains('.') }
+            .distinct()
+            .take(15)
+            .toList()
     }
 
     suspend fun forceStopPackage(packageName: String): ShellResult {

@@ -1,6 +1,9 @@
 package com.example.data
 
 import android.content.Context
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.os.Build
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,7 +48,10 @@ data class AdbConnectionState(
     val port: Int = 5555,
     val statusText: String = "Bağlı değil",
     val lastError: String? = null,
-    val keyFingerprint: String = ""
+    val keyFingerprint: String = "",
+    val discoveredHost: String? = null,
+    val discoveredConnectPort: Int? = null,
+    val discoveredPairingPort: Int? = null
 ) {
     val isConnected: Boolean get() = phase == AdbConnectionPhase.CONNECTED
 }
@@ -90,6 +96,21 @@ object WirelessAdbClient {
     @Volatile private var socket: Socket? = null
     @Volatile private var input: DataInputStream? = null
     @Volatile private var output: BufferedOutputStream? = null
+    @Volatile private var connectDiscoveryListener: NsdManager.DiscoveryListener? = null
+    @Volatile private var pairingDiscoveryListener: NsdManager.DiscoveryListener? = null
+    private val nsdLock = Any()
+    private val nsdResolveQueue = ArrayDeque<Pair<NsdServiceInfo, Boolean>>()
+    private var nsdResolving = false
+
+    private const val SERVICE_ADB_CONNECT = "_adb-tls-connect._tcp."
+    private const val SERVICE_ADB_PAIRING = "_adb-tls-pairing._tcp."
+    internal const val EXIT_MARKER = "__PD_RC__:"
+
+    // ASN.1 DER DigestInfo prefix for SHA-1 (RFC 3447 / AOSP adb_auth_host.cpp)
+    private val SHA1_DIGEST_INFO_PREFIX = byteArrayOf(
+        0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e,
+        0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14
+    )
 
     fun ensureInitialized(context: Context) {
         if (keyPair != null) return
@@ -98,6 +119,126 @@ object WirelessAdbClient {
         val fp = computeFingerprint(kp.public as RSAPublicKey)
         _state.value = _state.value.copy(keyFingerprint = fp)
     }
+
+    /**
+     * Discovers Android 11+ Wireless Debugging connect/pairing ports advertised over mDNS
+     * when Wi-Fi is enabled so PadDesk detects live ports automatically.
+     */
+    fun startDiscovery(context: Context) {
+        val nsd = runCatching { context.applicationContext.getSystemService(NsdManager::class.java) }.getOrNull() ?: return
+        if (connectDiscoveryListener == null) {
+            val listener = createDiscoveryListener(nsd, isPairing = false)
+            connectDiscoveryListener = listener
+            runCatching { nsd.discoverServices(SERVICE_ADB_CONNECT, NsdManager.PROTOCOL_DNS_SD, listener) }
+                .onFailure { connectDiscoveryListener = null }
+        }
+        if (pairingDiscoveryListener == null) {
+            val listener = createDiscoveryListener(nsd, isPairing = true)
+            pairingDiscoveryListener = listener
+            runCatching { nsd.discoverServices(SERVICE_ADB_PAIRING, NsdManager.PROTOCOL_DNS_SD, listener) }
+                .onFailure { pairingDiscoveryListener = null }
+        }
+    }
+
+    fun stopDiscovery(context: Context) {
+        val nsd = runCatching { context.applicationContext.getSystemService(NsdManager::class.java) }.getOrNull() ?: return
+        connectDiscoveryListener?.let { l -> runCatching { nsd.stopServiceDiscovery(l) } }
+        pairingDiscoveryListener?.let { l -> runCatching { nsd.stopServiceDiscovery(l) } }
+        connectDiscoveryListener = null
+        pairingDiscoveryListener = null
+        synchronized(nsdLock) {
+            nsdResolveQueue.clear()
+            nsdResolving = false
+        }
+    }
+
+    fun rescanDiscovery(context: Context) {
+        stopDiscovery(context)
+        startDiscovery(context)
+    }
+
+    suspend fun probeEndpoint(host: String, port: Int, timeoutMs: Int = 1200): Boolean =
+        withContext(Dispatchers.IO) {
+            if (host.isBlank() || port !in 1..65535) return@withContext false
+            runCatching {
+                Socket().use { s ->
+                    s.connect(InetSocketAddress(host.trim(), port), timeoutMs)
+                    true
+                }
+            }.getOrDefault(false)
+        }
+
+    @Suppress("DEPRECATION")
+    private fun enqueueResolve(nsd: NsdManager, info: NsdServiceInfo, isPairing: Boolean) {
+        val shouldStartNow = synchronized(nsdLock) {
+            nsdResolveQueue.addLast(info to isPairing)
+            if (nsdResolving) {
+                false
+            } else {
+                nsdResolving = true
+                true
+            }
+        }
+        if (shouldStartNow) resolveNext(nsd)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolveNext(nsd: NsdManager) {
+        val next = synchronized(nsdLock) {
+            if (nsdResolveQueue.isEmpty()) {
+                nsdResolving = false
+                return
+            }
+            nsdResolveQueue.removeFirst()
+        }
+        val (serviceInfo, isPairing) = next
+        runCatching {
+            nsd.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+                override fun onResolveFailed(info: NsdServiceInfo?, err: Int) {
+                    resolveNext(nsd)
+                }
+                override fun onServiceResolved(info: NsdServiceInfo?) {
+                    val host = info?.host?.hostAddress
+                    val port = info?.port ?: -1
+                    if (!host.isNullOrBlank() && port in 1..65535) {
+                        _state.value = if (isPairing) {
+                            _state.value.copy(discoveredHost = host, discoveredPairingPort = port)
+                        } else {
+                            _state.value.copy(
+                                discoveredHost = host,
+                                discoveredConnectPort = port,
+                                statusText = if (_state.value.isConnected) {
+                                    _state.value.statusText
+                                } else {
+                                    "Port bulundu ($host:$port)"
+                                }
+                            )
+                        }
+                    }
+                    resolveNext(nsd)
+                }
+            })
+        }.onFailure {
+            resolveNext(nsd)
+        }
+    }
+
+    private fun createDiscoveryListener(nsd: NsdManager, isPairing: Boolean) =
+        object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(regType: String?) = Unit
+            override fun onDiscoveryStopped(serviceType: String?) = Unit
+            override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) {
+                if (isPairing) pairingDiscoveryListener = null else connectDiscoveryListener = null
+            }
+            override fun onStopDiscoveryFailed(serviceType: String?, errorCode: Int) {
+                if (isPairing) pairingDiscoveryListener = null else connectDiscoveryListener = null
+            }
+            override fun onServiceLost(serviceInfo: NsdServiceInfo?) = Unit
+            override fun onServiceFound(serviceInfo: NsdServiceInfo?) {
+                if (serviceInfo == null) return
+                enqueueResolve(nsd, serviceInfo, isPairing)
+            }
+        }
 
     /**
      * Attempts in-app pairing against Android's Wireless Debugging pairing port.
@@ -287,7 +428,8 @@ object WirelessAdbClient {
             return@withLock runCatching {
                 s.soTimeout = SO_TIMEOUT_MS
                 val localId = localIdCounter.getAndIncrement()
-                val dest = "shell:$command\u0000".toByteArray(Charsets.UTF_8)
+                val wrappedCmd = "{ $command\n}; printf '\\n${EXIT_MARKER}%d\\n' $?"
+                val dest = "shell:$wrappedCmd\u0000".toByteArray(Charsets.UTF_8)
                 writePacket(outStream, A_OPEN, localId, 0, dest)
 
                 var remoteId = 0
@@ -320,8 +462,8 @@ object WirelessAdbClient {
                         else -> Unit
                     }
                 }
-                val text = outBuf.toString(Charsets.UTF_8.name()).trimEnd()
-                ShellResult(0, text, "", usedShizuku = false, backend = ShellBackendType.WIRELESS_ADB)
+                val raw = outBuf.toString(Charsets.UTF_8.name())
+                parseShellResponse(raw)
             }.getOrElse { err ->
                 closeInternal()
                 _state.value = _state.value.copy(
@@ -384,12 +526,45 @@ object WirelessAdbClient {
         return AdbPacket(cmd, arg0, arg1, payload)
     }
 
-    private fun signToken(kp: KeyPair, token: ByteArray): ByteArray {
-        val sig = Signature.getInstance("SHA1withRSA")
-        sig.initSign(kp.private)
-        sig.update(token)
+    internal fun parseShellResponse(raw: String): ShellResult {
+        val lines = raw.replace("\r\n", "\n").trimEnd().lines()
+        val markerIdx = lines.indexOfLast { it.trim().startsWith(EXIT_MARKER) }
+        val parsedRc = if (markerIdx >= 0) {
+            lines[markerIdx].trim().removePrefix(EXIT_MARKER).trim().toIntOrNull() ?: 0
+        } else {
+            0
+        }
+        val cleanedOut = if (markerIdx >= 0) {
+            lines.subList(0, markerIdx).joinToString("\n").trimEnd()
+        } else {
+            raw.trimEnd()
+        }
+        val looksLikeError = cleanedOut.contains("Unknown option:", ignoreCase = true) ||
+            cleanedOut.contains("SecurityException", ignoreCase = true) ||
+            cleanedOut.contains("Error type ", ignoreCase = true)
+        val finalExit = if (parsedRc == 0 && looksLikeError) 1 else parsedRc
+        val stderrText = if (finalExit != 0) cleanedOut.lines().takeLast(3).joinToString(" ") else ""
+        return ShellResult(
+            exitCode = finalExit,
+            stdout = cleanedOut,
+            stderr = stderrText,
+            usedShizuku = false,
+            backend = ShellBackendType.WIRELESS_ADB
+        )
+    }
+
+    internal fun signDigestInfo(privateKey: java.security.PrivateKey, token: ByteArray): ByteArray {
+        // Android adbd sends an already-computed 20-byte SHA-1 token.
+        // Using SHA1withRSA would double-hash it and cause auth rejection!
+        val digestInfo = SHA1_DIGEST_INFO_PREFIX + token
+        val sig = Signature.getInstance("NONEwithRSA")
+        sig.initSign(privateKey)
+        sig.update(digestInfo)
         return sig.sign()
     }
+
+    private fun signToken(kp: KeyPair, token: ByteArray): ByteArray =
+        signDigestInfo(kp.private, token)
 
     /**
      * Converts a Java RSAPublicKey into Android ADB's base64 `adb_public_key` format.

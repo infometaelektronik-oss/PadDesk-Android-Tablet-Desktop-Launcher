@@ -10,9 +10,11 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.view.Display
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.example.model.DesktopShortcut
@@ -20,9 +22,24 @@ import com.example.model.ShortcutTarget
 import com.example.model.SystemToolType
 import com.example.model.WindowSnapMode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import android.util.LruCache
 import java.util.concurrent.ConcurrentHashMap
+
+enum class LaunchModeResult {
+    FREEFORM_SHELL,
+    VIRTUAL_DISPLAY,
+    FREEFORM_OPTIONS,
+    FULLSCREEN_FALLBACK,
+    FAILED
+}
+
+data class AppLaunchResult(
+    val success: Boolean,
+    val mode: LaunchModeResult,
+    val detail: String = ""
+)
 
 class AppInfoRepository(private val context: Context) {
 
@@ -108,69 +125,123 @@ class AppInfoRepository(private val context: Context) {
         screenWidthPx: Int,
         screenHeightPx: Int,
         tryVirtualDisplay: Boolean = false
-    ): Boolean {
+    ): AppLaunchResult {
         val intent = Intent(Intent.ACTION_MAIN).apply {
             addCategory(Intent.CATEGORY_LAUNCHER)
             component = ComponentName(packageName, activityName)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (useFreeform) {
-                addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
-            } else {
+            if (!useFreeform) {
                 addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
             }
         }
 
         if (useFreeform) {
             val bounds = computeLaunchBounds(snapMode, screenWidthPx, screenHeightPx)
-            if (ShellBackend.isElevatedReady()) {
-                // Force resizable/freeform before launching games or stubborn apps
+            val elevated = ShellBackend.isElevatedReady()
+
+            if (elevated) {
+                // Ensure Android freeform flags are turned on before launching
+                if (!ShellBackend.isGlobalFreeformEnabled()) {
+                    ShellBackend.enableGlobalFreeformSupport()
+                }
+
                 val res = ShellBackend.launchFreeformViaShell(
                     packageName = packageName,
-                    activityName = activityName,
-                    left = bounds.left,
-                    top = bounds.top,
-                    right = bounds.right,
-                    bottom = bounds.bottom
+                    activityName = activityName
                 )
-                if (res.exitCode == 0) return true
+                val shellFailed = res.exitCode != 0 ||
+                    res.stdout.contains("Error", ignoreCase = true) ||
+                    res.stdout.contains("Exception", ignoreCase = true) ||
+                    res.stdout.contains("Unknown option", ignoreCase = true)
+                if (!shellFailed) {
+                    delay(350L)
+                    ShellBackend.resizeTaskForPackage(
+                        packageName = packageName,
+                        left = bounds.left,
+                        top = bounds.top,
+                        right = bounds.right,
+                        bottom = bounds.bottom
+                    )
+                    return AppLaunchResult(
+                        success = true,
+                        mode = LaunchModeResult.FREEFORM_SHELL,
+                        detail = "Pencere (Freeform) modunda açıldı (${res.backend.label})."
+                    )
+                }
 
-                // Optional experimental VirtualDisplay overlay-display launch attempt
+                // Optional experimental VirtualDisplay overlay-display launch using actual secondary Display ID
                 if (tryVirtualDisplay) {
                     ShellBackend.runCommand("settings put global overlay_display_devices 1280x720/240")
-                    val vRes = ShellBackend.launchFreeformViaShell(
-                        packageName = packageName,
-                        activityName = activityName,
-                        left = 0,
-                        top = 0,
-                        right = 1280,
-                        bottom = 720,
-                        displayId = 2
-                    )
-                    if (vRes.exitCode == 0) return true
+                    delay(850L)
+                    val dm = context.getSystemService(DisplayManager::class.java)
+                    val secondaryDisplayId = dm?.displays
+                        ?.firstOrNull { it.displayId != Display.DEFAULT_DISPLAY }
+                        ?.displayId
+                    if (secondaryDisplayId != null) {
+                        val vRes = ShellBackend.launchFreeformViaShell(
+                            packageName = packageName,
+                            activityName = activityName,
+                            displayId = secondaryDisplayId
+                        )
+                        val vFailed = vRes.exitCode != 0 ||
+                            vRes.stdout.contains("Error", ignoreCase = true) ||
+                            vRes.stdout.contains("Exception", ignoreCase = true)
+                        if (!vFailed) {
+                            return AppLaunchResult(
+                                success = true,
+                                mode = LaunchModeResult.VIRTUAL_DISPLAY,
+                                detail = "Sanal ekranda (Display #$secondaryDisplayId) açıldı."
+                            )
+                        }
+                    }
                 }
             }
-            val options = ActivityOptions.makeBasic().apply {
-                setLaunchBounds(bounds)
-                // Invoke hidden setLaunchWindowingMode(5 = FREEFORM) safely
-                runCatching {
-                    val m = ActivityOptions::class.java.getMethod(
-                        "setLaunchWindowingMode",
-                        Int::class.javaPrimitiveType
+
+            // Try standard ActivityOptions freeform request (works if HyperOS/ROM permits it)
+            if (elevated) {
+                val options = ActivityOptions.makeBasic().apply {
+                    setLaunchBounds(bounds)
+                    runCatching {
+                        val m = ActivityOptions::class.java.getMethod(
+                            "setLaunchWindowingMode",
+                            Int::class.javaPrimitiveType
+                        )
+                        m.invoke(this, WINDOWING_MODE_FREEFORM)
+                    }
+                }
+                val started = runCatching {
+                    context.startActivity(intent, options.toBundle())
+                    true
+                }.getOrDefault(false)
+                if (started) {
+                    return AppLaunchResult(
+                        success = true,
+                        mode = LaunchModeResult.FREEFORM_OPTIONS,
+                        detail = "Pencere modu isteğiyle başlatıldı (ROM/uygulama kısıtlayabilir)."
                     )
-                    m.invoke(this, WINDOWING_MODE_FREEFORM)
                 }
             }
-            val started = runCatching {
-                context.startActivity(intent, options.toBundle())
-                true
-            }.getOrDefault(false)
-            if (started) return true
         }
 
-        return runCatching {
+        val startedFullscreen = runCatching {
             context.startActivity(intent)
             true
         }.getOrDefault(false)
+
+        return if (startedFullscreen) {
+            val detail = if (useFreeform) {
+                if (!ShellBackend.isElevatedReady()) {
+                    "Kablosuz ADB/Shizuku bağlı olmadığı için tam ekran açıldı."
+                } else {
+                    "Uygulama pencere modunu reddettiği için tam ekran açıldı."
+                }
+            } else {
+                ""
+            }
+            AppLaunchResult(true, LaunchModeResult.FULLSCREEN_FALLBACK, detail)
+        } else {
+            AppLaunchResult(false, LaunchModeResult.FAILED, "Uygulama başlatılamadı.")
+        }
     }
 
     fun openAppInfo(packageName: String) {

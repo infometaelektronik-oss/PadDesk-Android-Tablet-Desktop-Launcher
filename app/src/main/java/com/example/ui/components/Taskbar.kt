@@ -618,11 +618,12 @@ private fun SystemTray(
             modifier = Modifier.size(if (small) 13.dp else 15.dp)
         )
 
-        val (networkIcon, networkDesc, networkTint) = when (status.networkType) {
-            NetworkType.WIFI -> Triple(Icons.Filled.Wifi, stringResource(R.string.cd_network_wifi), style.textPrimary)
-            NetworkType.CELLULAR -> Triple(Icons.Filled.SignalCellularAlt, stringResource(R.string.cd_network_cellular), style.textPrimary)
-            NetworkType.ETHERNET -> Triple(Icons.Filled.Lan, stringResource(R.string.cd_network_ethernet), style.accentLight)
-            NetworkType.OFFLINE -> Triple(Icons.Filled.WifiOff, stringResource(R.string.cd_network_offline), style.warningAmber)
+        val (networkIcon, networkDesc, networkTint) = when {
+            status.networkType == NetworkType.WIFI -> Triple(Icons.Filled.Wifi, stringResource(R.string.cd_network_wifi), style.textPrimary)
+            status.networkType == NetworkType.CELLULAR -> Triple(Icons.Filled.SignalCellularAlt, stringResource(R.string.cd_network_cellular), style.textPrimary)
+            status.networkType == NetworkType.ETHERNET -> Triple(Icons.Filled.Lan, stringResource(R.string.cd_network_ethernet), style.accentLight)
+            status.isWifiEnabled -> Triple(Icons.Filled.Wifi, "Wi-Fi Açık (Bağlanıyor)", style.accentLight)
+            else -> Triple(Icons.Filled.WifiOff, stringResource(R.string.cd_network_offline), style.warningAmber)
         }
         Icon(
             imageVector = networkIcon,

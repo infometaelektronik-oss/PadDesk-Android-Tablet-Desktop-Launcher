@@ -88,15 +88,11 @@ object ShizukuBridge {
 
     suspend fun launchFreeformViaShell(
         packageName: String,
-        activityName: String,
-        left: Int,
-        top: Int,
-        right: Int,
-        bottom: Int
+        activityName: String
     ): ShellExecutionResult {
         val component = "${escapeShellArg(packageName)}/${escapeShellArg(activityName)}"
-        // --windowingMode 5 = WINDOWING_MODE_FREEFORM
-        val cmd = "am start --windowingMode 5 --bounds $left $top $right $bottom -n $component"
+        // --windowingMode 5 = WINDOWING_MODE_FREEFORM (bounds applied separately via `am task resize`)
+        val cmd = "am start --windowingMode 5 -n $component"
         return runCommand(cmd)
     }
 
